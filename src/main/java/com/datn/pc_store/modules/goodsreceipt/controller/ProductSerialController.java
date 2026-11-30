@@ -21,7 +21,6 @@ import java.util.List;
 @RestController
 @RequestMapping("/api/product-serials")
 @RequiredArgsConstructor
-@PreAuthorize("hasAnyRole('ADMIN', 'MANAGER', 'STAFF_WAREHOUSE', 'STAFF_TECH', 'STAFF_SALES')")
 @Tag(name = "Product Serials", description = "Tra cứu và cập nhật serial sản phẩm. Yêu cầu Bearer token")
 public class ProductSerialController {
 
@@ -68,7 +67,8 @@ public class ProductSerialController {
     }
 
     @PatchMapping("/{id}/status")
-    @Operation(summary = "Cập nhật trạng thái serial sản phẩm", description = "Cập nhật trạng thái một serial: PACKING, DELIVERING, SOLD, IN_STOCK...")
+    @PreAuthorize("hasAnyRole('ADMIN', 'MANAGER', 'STAFF_WAREHOUSE')")
+    @Operation(summary = "Cập nhật trạng thái serial sản phẩm", description = "Cập nhật trạng thái kho của một serial (IN_STOCK, DEFECTIVE, GOOD_CONDITION, PENDING_RETURN). Không cho phép ghi đè serial đã bán, đang đóng gói, đang giao hoặc đã kết thúc.")
     public ResponseEntity<ProductSerialResponse> updateStatus(
             @Parameter(description = "ID serial") @PathVariable Long id,
             @Parameter(description = "Trạng thái mới") @RequestParam ProductSerialStatus status
@@ -77,7 +77,8 @@ public class ProductSerialController {
     }
 
     @PatchMapping("/bulk-status")
-    @Operation(summary = "Cập nhật trạng thái hàng loạt serial", description = "Cập nhật danh sách serial number sang trạng thái mới (VD: chuyển sang PACKING khi đóng gói, SOLD khi hoàn thành đơn)")
+    @PreAuthorize("hasAnyRole('ADMIN', 'MANAGER', 'STAFF_WAREHOUSE')")
+    @Operation(summary = "Cập nhật trạng thái hàng loạt serial", description = "Cập nhật trạng thái kho cho danh sách serial đang hoạt động.")
     public ResponseEntity<List<ProductSerialResponse>> bulkUpdateStatus(
             @RequestBody List<String> serialNumbers,
             @RequestParam ProductSerialStatus status

@@ -2,9 +2,13 @@ package com.datn.pc_store.modules.purchasereturn.service;
 
 import com.datn.pc_store.common.dto.PageResponse;
 import com.datn.pc_store.common.exception.BadRequestException;
+import com.datn.pc_store.common.exception.ConflictException;
 import com.datn.pc_store.common.exception.DuplicateResourceException;
 import com.datn.pc_store.common.exception.ResourceNotFoundException;
-import com.datn.pc_store.modules.auth.security.CustomUserDetails;
+import com.datn.pc_store.common.util.PaginationUtils;
+import com.datn.pc_store.common.util.SecurityUtils;
+import com.datn.pc_store.modules.delivery.enums.DeliveryResourceType;
+import com.datn.pc_store.modules.delivery.service.DeliveryService;
 import com.datn.pc_store.modules.goodsreceipt.entity.GoodsReceipt;
 import com.datn.pc_store.modules.goodsreceipt.entity.ProductSerial;
 import com.datn.pc_store.modules.goodsreceipt.entity.ReceiptItem;
@@ -23,17 +27,18 @@ import com.datn.pc_store.modules.purchasereturn.repository.PurchaseReturnItemRep
 import com.datn.pc_store.modules.purchasereturn.repository.PurchaseReturnRepository;
 import com.datn.pc_store.modules.suppliers.entity.Supplier;
 import com.datn.pc_store.modules.suppliers.repository.SupplierRepository;
+import com.datn.pc_store.modules.systemlog.dto.SystemLogCreateCommand;
+import com.datn.pc_store.modules.systemlog.enums.SystemLogAction;
+import com.datn.pc_store.modules.systemlog.enums.SystemLogModule;
+import com.datn.pc_store.modules.systemlog.event.SystemLogPublisher;
 import jakarta.persistence.EntityManager;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
-import org.springframework.http.HttpStatus;
-import org.springframework.security.core.Authentication;
-import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.web.server.ResponseStatusException;
 
 import java.time.Instant;
 import java.util.*;
@@ -63,6 +68,8 @@ public class PurchaseReturnService {
     private final ProductRepository productRepository;
     private final PurchaseReturnMapper purchaseReturnMapper;
     private final EntityManager entityManager;
+    private final DeliveryService deliveryService;
+    private final SystemLogPublisher systemLogPublisher;
 
     @Transactional(readOnly = true)
     public PageResponse<PurchaseReturnResponse> getAllReturns(
@@ -73,32 +80,27 @@ public class PurchaseReturnService {
             Instant toDate,
             Pageable pageable
     ) {
-        validateDates(fromDate, toDate);
-        for (var sort : pageable.getSort()) {
-            if (!SORTABLE_FIELDS.contains(sort.getProperty())) {
-                throw new BadRequestException("Trường sắp xếp không hợp lệ: " + sort.getProperty()
-                        + ". Sử dụng sort=createdDate,desc hoặc bỏ tham số sort.");
-            }
-        }
+        PaginationUtils.validateDateRange(fromDate, toDate);
+        PaginationUtils.validateSort(pageable, SORTABLE_FIELDS);
 
-        boolean isAdmin = hasRole("ADMIN");
-        boolean isManager = hasRole("MANAGER");
-        boolean isWarehouse = hasRole("STAFF_WAREHOUSE");
+        boolean isAdmin = SecurityUtils.hasRole("ADMIN");
+        boolean isManager = SecurityUtils.hasRole("MANAGER");
+        boolean isWarehouse = SecurityUtils.hasRole("STAFF_WAREHOUSE");
 
-        Long currentUserId = getCurrentUserId();
+        Long currentUserId = SecurityUtils.getCurrentUserId();
         int filterMode = 0; // 0: ADMIN (all)
         Collection<PurchaseReturnStatus> managerStatuses = List.of(
                 PurchaseReturnStatus.PENDING,
                 PurchaseReturnStatus.DELIVERING,
-                PurchaseReturnStatus.RETURNED
+                PurchaseReturnStatus.COMPLETED
         );
-        PurchaseReturnStatus draftStatus = PurchaseReturnStatus.DRAFT;
+        PurchaseReturnStatus returnedStatus = PurchaseReturnStatus.RETURNED;
         PurchaseReturnStatus cancelledStatus = PurchaseReturnStatus.CANCELLED;
 
         if (isAdmin) {
             filterMode = 0;
         } else if (isManager) {
-            if (currentUserId == null && (status == PurchaseReturnStatus.CANCELLED || status == PurchaseReturnStatus.DRAFT)) {
+            if (currentUserId == null && (status == PurchaseReturnStatus.CANCELLED || status == PurchaseReturnStatus.RETURNED)) {
                 return PageResponse.of(Page.<PurchaseReturn>empty(pageable).map(purchaseReturnMapper::toResponse));
             }
             filterMode = 2;
@@ -111,7 +113,7 @@ public class PurchaseReturnService {
 
         Page<PurchaseReturn> page = purchaseReturnRepository.searchReturns(
                 keyword, status, supplierId, filterMode, currentUserId,
-                managerStatuses, draftStatus, cancelledStatus, fromDate, toDate, pageable
+                managerStatuses, returnedStatus, cancelledStatus, fromDate, toDate, pageable
         );
 
         return PageResponse.of(page.map(this::toEnrichedResponse));
@@ -141,11 +143,11 @@ public class PurchaseReturnService {
         Supplier supplier = validateAndGetSupplier(req.getSupplierId());
 
         PurchaseReturnStatus targetStatus = req.getStatus() == null ? PurchaseReturnStatus.PENDING : req.getStatus();
-        if (targetStatus != PurchaseReturnStatus.PENDING && targetStatus != PurchaseReturnStatus.DRAFT) {
-            throw new BadRequestException("Khi khởi tạo phiếu hoàn trả, trạng thái chỉ có thể là PENDING hoặc DRAFT.");
+        if (targetStatus != PurchaseReturnStatus.PENDING) {
+            throw new BadRequestException("Khi khởi tạo phiếu hoàn trả, trạng thái chỉ có thể là PENDING.");
         }
 
-        Long currentUserId = getCurrentUserId();
+        Long currentUserId = SecurityUtils.getCurrentUserId();
 
         PurchaseReturn pr = PurchaseReturn.builder()
                 .code(code)
@@ -168,8 +170,8 @@ public class PurchaseReturnService {
                 null
         );
 
-        if (targetStatus == PurchaseReturnStatus.PENDING && serials.isEmpty()) {
-            throw new BadRequestException("Phiếu hoàn trả ở trạng thái PENDING phải có ít nhất một serial sản phẩm.");
+        if (serials.isEmpty()) {
+            throw new BadRequestException("Phiếu hoàn trả phải có ít nhất một serial sản phẩm.");
         }
 
         List<PurchaseReturnItem> items = new ArrayList<>();
@@ -177,7 +179,11 @@ public class PurchaseReturnService {
 
         for (ProductSerial serial : serials) {
             long unitCost = getSerialUnitCost(serial);
-            totalAmount += unitCost;
+            try {
+                totalAmount = Math.addExact(totalAmount, unitCost);
+            } catch (ArithmeticException ex) {
+                throw new BadRequestException("Tổng tiền hoàn trả vượt giới hạn cho phép.");
+            }
 
             PurchaseReturnItem item = PurchaseReturnItem.builder()
                     .purchaseReturn(pr)
@@ -199,6 +205,17 @@ public class PurchaseReturnService {
 
         PurchaseReturn saved = purchaseReturnRepository.saveAndFlush(pr);
         log.info("Đã tạo phiếu hoàn trả NCC id: {} với trạng thái: {}", saved.getId(), saved.getStatus());
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.PURCHASE_RETURN)
+                    .action(SystemLogAction.CREATE)
+                    .resourceType("PURCHASE_RETURN")
+                    .resourceId(saved.getId())
+                    .resourceCode(saved.getCode())
+                    .description("Tạo phiếu hoàn trả nhà cung cấp " + saved.getCode())
+                    .detailMap(Map.of("supplierId", saved.getSupplierId(), "totalAmount", saved.getTotalAmount()))
+                    .build());
+        }
         return toEnrichedResponse(saved);
     }
 
@@ -207,11 +224,7 @@ public class PurchaseReturnService {
         PurchaseReturn pr = lockReturn(id);
         requireEditable(pr);
 
-        Long currentUserId = getCurrentUserId();
-        if (pr.getCreatedBy() != null && currentUserId != null
-                && !currentUserId.equals(pr.getCreatedBy()) && !hasRole("ADMIN")) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Chỉ người tạo mới có thể chỉnh sửa phiếu hoàn trả nháp.");
-        }
+        Long currentUserId = SecurityUtils.getCurrentUserId();
 
         String code = req.getCode() != null ? req.getCode().trim() : "";
         validateCode(code, id);
@@ -222,6 +235,17 @@ public class PurchaseReturnService {
                 pr.getSupplierId(),
                 id
         );
+        if (serials.isEmpty()) {
+            throw new BadRequestException("Phiếu hoàn trả phải có ít nhất một serial sản phẩm.");
+        }
+
+        // Giải phóng các serial cũ đang giữ PENDING_RETURN trước khi thay thế danh sách mới
+        for (PurchaseReturnItem oldItem : pr.getItems()) {
+            ProductSerial oldPs = oldItem.getProductSerial();
+            if (oldPs != null && oldPs.getStatus() == ProductSerialStatus.PENDING_RETURN) {
+                oldPs.setStatus(ProductSerialStatus.DEFECTIVE);
+            }
+        }
 
         pr.setCode(code);
         pr.setName(req.getName());
@@ -236,8 +260,13 @@ public class PurchaseReturnService {
         List<PurchaseReturnItem> items = new ArrayList<>();
         for (ProductSerial serial : serials) {
             long unitCost = getSerialUnitCost(serial);
-            totalAmount += unitCost;
+            try {
+                totalAmount = Math.addExact(totalAmount, unitCost);
+            } catch (ArithmeticException ex) {
+                throw new BadRequestException("Tổng tiền hoàn trả vượt giới hạn cho phép.");
+            }
 
+            serial.setStatus(ProductSerialStatus.PENDING_RETURN);
             PurchaseReturnItem item = PurchaseReturnItem.builder()
                     .purchaseReturn(pr)
                     .productSerial(serial)
@@ -253,7 +282,7 @@ public class PurchaseReturnService {
         pr.getItems().addAll(items);
 
         PurchaseReturn saved = purchaseReturnRepository.saveAndFlush(pr);
-        log.info("Đã cập nhật phiếu hoàn trả nháp id: {}", id);
+        log.info("Đã cập nhật phiếu hoàn trả id: {}", id);
         return toEnrichedResponse(saved);
     }
 
@@ -267,28 +296,31 @@ public class PurchaseReturnService {
             return toEnrichedResponse(pr);
         }
 
-        boolean isAdmin = hasRole("ADMIN");
-        boolean isManager = hasRole("MANAGER");
-        boolean isWarehouse = hasRole("STAFF_WAREHOUSE");
-        Long currentUserId = getCurrentUserId();
-        Long createdBy = pr.getCreatedBy();
+        boolean isAdmin = SecurityUtils.hasRole("ADMIN");
+        boolean isManager = SecurityUtils.hasRole("MANAGER");
+        boolean isWarehouse = SecurityUtils.hasRole("STAFF_WAREHOUSE");
+        Long currentUserId = SecurityUtils.getCurrentUserId();
 
         if (current == PurchaseReturnStatus.CANCELLED) {
             throw conflict("Phiếu hoàn trả đã bị hủy, không thể thay đổi trạng thái.");
         }
+        if (current == PurchaseReturnStatus.COMPLETED) {
+            throw conflict("Phiếu hoàn trả đã hoàn tất (COMPLETED), không thể thay đổi trạng thái.");
+        }
         if (current == PurchaseReturnStatus.RETURNED) {
-            throw conflict("Phiếu hoàn trả đã hoàn tất (RETURNED), không thể thay đổi trạng thái.");
+            throw conflict("Phiếu hoàn trả đã trả về kho (RETURNED), không thể thay đổi trạng thái.");
         }
         if (current == PurchaseReturnStatus.DELIVERING
-                && (target == PurchaseReturnStatus.RETURNED || target == PurchaseReturnStatus.CANCELLED)) {
-            throw conflict("Phiếu đang giao; hãy cập nhật trạng thái vận đơn để ghi nhận kết quả giao hàng.");
+                && (target == PurchaseReturnStatus.COMPLETED || target == PurchaseReturnStatus.CANCELLED || target == PurchaseReturnStatus.RETURNED)) {
+            if (deliveryService.existsForResource(DeliveryResourceType.PURCHASE_RETURN, id)) {
+                throw conflict("Phiếu đang giao; hãy cập nhật trạng thái vận đơn để ghi nhận kết quả giao hàng.");
+            }
         }
 
         boolean allowed = switch (current) {
-            case DRAFT -> target == PurchaseReturnStatus.PENDING || target == PurchaseReturnStatus.CANCELLED;
             case PENDING -> target == PurchaseReturnStatus.DELIVERING || target == PurchaseReturnStatus.CANCELLED;
-            case DELIVERING -> target == PurchaseReturnStatus.RETURNED || target == PurchaseReturnStatus.CANCELLED;
-            case RETURNED, CANCELLED -> false;
+            case DELIVERING -> target == PurchaseReturnStatus.COMPLETED || target == PurchaseReturnStatus.CANCELLED || target == PurchaseReturnStatus.RETURNED;
+            case COMPLETED, CANCELLED, RETURNED -> false;
         };
 
         if (!allowed) {
@@ -297,9 +329,6 @@ public class PurchaseReturnService {
 
         switch (target) {
             case PENDING -> {
-                if (createdBy != null && currentUserId != null && !currentUserId.equals(createdBy) && !isAdmin) {
-                    throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Chỉ người tạo hoặc Quản trị viên mới có quyền gửi duyệt phiếu hoàn trả.");
-                }
                 if (pr.getItems().isEmpty()) {
                     throw new BadRequestException("Phiếu hoàn trả phải có ít nhất một serial sản phẩm khi chuyển sang PENDING.");
                 }
@@ -312,13 +341,13 @@ public class PurchaseReturnService {
             }
             case DELIVERING -> {
                 if (!isAdmin && !isManager && !isWarehouse) {
-                    throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Không có quyền chuyển trạng thái giao hàng.");
+                    throw new AccessDeniedException("Không có quyền chuyển trạng thái giao hàng.");
                 }
                 pr.startDelivery();
             }
-            case RETURNED -> {
+            case COMPLETED -> {
                 if (!isAdmin && !isManager) {
-                    throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Chỉ Quản lý (MANAGER) hoặc Quản trị viên (ADMIN) mới có quyền xác nhận NCC đã nhận hàng hoàn.");
+                    throw new AccessDeniedException("Chỉ Quản lý (MANAGER) hoặc Quản trị viên (ADMIN) mới có quyền xác nhận NCC đã nhận hàng hoàn.");
                 }
                 for (PurchaseReturnItem item : pr.getItems()) {
                     ProductSerial ps = item.getProductSerial();
@@ -329,9 +358,22 @@ public class PurchaseReturnService {
                 }
             }
             case CANCELLED -> {
-                if (current == PurchaseReturnStatus.DRAFT && createdBy != null && currentUserId != null
-                        && !currentUserId.equals(createdBy) && !isAdmin) {
-                    throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Chỉ người tạo mới có quyền hủy phiếu hoàn trả nháp.");
+                Long createdBy = pr.getCreatedBy();
+                if (!isAdmin && !isManager && (createdBy == null || !createdBy.equals(currentUserId))) {
+                    throw new AccessDeniedException("Chỉ Quản lý hoặc người tạo mới có quyền hủy phiếu hoàn trả.");
+                }
+                for (PurchaseReturnItem item : pr.getItems()) {
+                    ProductSerial ps = item.getProductSerial();
+                    if (ps != null) {
+                        ps.setStatus(ProductSerialStatus.DEFECTIVE);
+                        ps.setTerminated(false);
+                    }
+                }
+            }
+            case RETURNED -> {
+                Long createdBy = pr.getCreatedBy();
+                if (!isAdmin && !isManager && (createdBy == null || !createdBy.equals(currentUserId))) {
+                    throw new AccessDeniedException("Chỉ Quản lý hoặc người tạo mới có quyền chuyển phiếu sang trạng thái đã hoàn về kho.");
                 }
                 for (PurchaseReturnItem item : pr.getItems()) {
                     ProductSerial ps = item.getProductSerial();
@@ -351,22 +393,51 @@ public class PurchaseReturnService {
 
         PurchaseReturn saved = purchaseReturnRepository.saveAndFlush(pr);
         log.info("Phiếu hoàn trả id: {} đã chuyển từ trạng thái {} sang {}", id, current, target);
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.PURCHASE_RETURN)
+                    .action(SystemLogAction.UPDATE_STATUS)
+                    .resourceType("PURCHASE_RETURN")
+                    .resourceId(saved.getId())
+                    .resourceCode(saved.getCode())
+                    .description("Chuyển trạng thái phiếu hoàn trả NCC " + saved.getCode() + " từ " + current + " sang " + target)
+                    .detailMap(Map.of("oldStatus", current.name(), "newStatus", target.name()))
+                    .build());
+        }
         return toEnrichedResponse(saved);
     }
 
     @Transactional
     public void deleteReturn(Long id) {
         PurchaseReturn pr = lockReturn(id);
-        if (pr.getStatus() != PurchaseReturnStatus.DRAFT) {
-            throw conflict("Chỉ có thể xóa phiếu hoàn trả khi ở trạng thái nháp (DRAFT).");
+        if (pr.getStatus() != PurchaseReturnStatus.PENDING) {
+            throw conflict("Chỉ có thể xóa phiếu hoàn trả khi ở trạng thái chờ xử lý (PENDING).");
         }
-        Long currentUserId = getCurrentUserId();
+        Long currentUserId = SecurityUtils.getCurrentUserId();
         if (pr.getCreatedBy() != null && currentUserId != null
-                && !currentUserId.equals(pr.getCreatedBy()) && !hasRole("ADMIN")) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Chỉ người tạo hoặc Quản trị viên mới có quyền xóa phiếu nháp.");
+                && !currentUserId.equals(pr.getCreatedBy()) && !SecurityUtils.hasRole("ADMIN")) {
+            throw new AccessDeniedException("Chỉ người tạo hoặc Quản trị viên mới có quyền xóa phiếu hoàn trả.");
         }
+        // Hoàn nguyên trạng thái serial về DEFECTIVE trước khi xóa phiếu
+        for (PurchaseReturnItem item : pr.getItems()) {
+            ProductSerial ps = item.getProductSerial();
+            if (ps != null && ps.getStatus() == ProductSerialStatus.PENDING_RETURN) {
+                ps.setStatus(ProductSerialStatus.DEFECTIVE);
+            }
+        }
+        String returnCode = pr.getCode();
         purchaseReturnRepository.delete(pr);
-        log.info("Đã xóa phiếu hoàn trả nháp id: {}", id);
+        log.info("Đã xóa phiếu hoàn trả id: {}", id);
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.PURCHASE_RETURN)
+                    .action(SystemLogAction.DELETE)
+                    .resourceType("PURCHASE_RETURN")
+                    .resourceId(id)
+                    .resourceCode(returnCode)
+                    .description("Xóa phiếu hoàn trả nhà cung cấp " + returnCode)
+                    .build());
+        }
     }
 
     @Transactional(readOnly = true)
@@ -375,7 +446,7 @@ public class PurchaseReturnService {
         List<ProductSerial> serials = purchaseReturnRepository.findAvailableSerialsForReturn(
                 supplierId,
                 ELIGIBLE_SERIAL_STATUSES,
-                List.of(PurchaseReturnStatus.CANCELLED),
+                List.of(PurchaseReturnStatus.CANCELLED, PurchaseReturnStatus.RETURNED),
                 null,
                 productId,
                 keyword
@@ -425,7 +496,7 @@ public class PurchaseReturnService {
 
         Set<Long> inUse = purchaseReturnItemRepository.findSerialIdsInActiveReturns(
                 List.of(ps.getId()),
-                List.of(PurchaseReturnStatus.CANCELLED),
+                List.of(PurchaseReturnStatus.CANCELLED, PurchaseReturnStatus.RETURNED),
                 null
         );
         if (!inUse.isEmpty()) {
@@ -487,9 +558,29 @@ public class PurchaseReturnService {
 
         Set<Long> alreadyInActive = purchaseReturnItemRepository.findSerialIdsInActiveReturns(
                 allSerialIds,
-                List.of(PurchaseReturnStatus.CANCELLED),
+                List.of(PurchaseReturnStatus.CANCELLED, PurchaseReturnStatus.RETURNED),
                 excludeReturnId
         );
+
+        Set<Long> poIds = serialList.stream()
+                .map(ProductSerial::getReceiptItem)
+                .filter(Objects::nonNull)
+                .map(ReceiptItem::getGoodsReceipt)
+                .filter(Objects::nonNull)
+                .map(GoodsReceipt::getPurchaseOrderId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        Map<Long, PurchaseOrder> poMap = poIds.isEmpty() ? Map.of()
+                : purchaseOrderRepository.findAllById(poIds).stream()
+                        .collect(Collectors.toMap(PurchaseOrder::getId, p -> p));
+
+        Set<Long> mismatchSupIds = poMap.values().stream()
+                .map(PurchaseOrder::getSupplierId)
+                .filter(sid -> sid != null && !sid.equals(supplierId))
+                .collect(Collectors.toSet());
+        Map<Long, Supplier> supMap = mismatchSupIds.isEmpty() ? Map.of()
+                : supplierRepository.findAllById(mismatchSupIds).stream()
+                        .collect(Collectors.toMap(Supplier::getId, s -> s));
 
         for (ProductSerial ps : serialList) {
             if (ps.isTerminated()) {
@@ -511,11 +602,13 @@ public class PurchaseReturnService {
             }
 
             GoodsReceipt gr = ri.getGoodsReceipt();
-            PurchaseOrder po = purchaseOrderRepository.findById(gr.getPurchaseOrderId())
-                    .orElseThrow(() -> new BadRequestException("Không tìm thấy đơn nhập hàng gốc của serial '" + ps.getSerialNumber() + "'."));
+            PurchaseOrder po = poMap.get(gr.getPurchaseOrderId());
+            if (po == null) {
+                throw new BadRequestException("Không tìm thấy đơn nhập hàng gốc của serial '" + ps.getSerialNumber() + "'.");
+            }
 
             if (!po.getSupplierId().equals(supplierId)) {
-                Supplier actualSup = supplierRepository.findById(po.getSupplierId()).orElse(null);
+                Supplier actualSup = supMap.get(po.getSupplierId());
                 String actualName = actualSup != null ? actualSup.getName() : "ID " + po.getSupplierId();
                 throw new BadRequestException("Serial '" + ps.getSerialNumber() + "' thuộc Nhà cung cấp '" + actualName
                         + "', không khớp với Nhà cung cấp của phiếu hoàn.");
@@ -627,58 +720,36 @@ public class PurchaseReturnService {
     }
 
     private void requireEditable(PurchaseReturn pr) {
-        if (pr.getStatus() != PurchaseReturnStatus.DRAFT) {
-            throw conflict("Chỉ có thể chỉnh sửa phiếu hoàn trả ở trạng thái nháp (DRAFT). Trạng thái hiện tại: " + pr.getStatus());
+        if (pr.getStatus() != PurchaseReturnStatus.PENDING) {
+            throw conflict("Chỉ có thể chỉnh sửa phiếu hoàn trả ở trạng thái chờ xử lý (PENDING). Trạng thái hiện tại: " + pr.getStatus());
         }
     }
 
     private void validateReadPermission(PurchaseReturn pr) {
-        boolean isAdmin = hasRole("ADMIN");
-        boolean isManager = hasRole("MANAGER");
-        boolean isWarehouse = hasRole("STAFF_WAREHOUSE");
-        Long currentUserId = getCurrentUserId();
+        boolean isAdmin = SecurityUtils.hasRole("ADMIN");
+        boolean isManager = SecurityUtils.hasRole("MANAGER");
+        boolean isWarehouse = SecurityUtils.hasRole("STAFF_WAREHOUSE");
+        Long currentUserId = SecurityUtils.getCurrentUserId();
 
         if (isAdmin) return;
 
         if (isWarehouse) {
             if (pr.getCreatedBy() == null || currentUserId == null || !currentUserId.equals(pr.getCreatedBy())) {
-                throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Bạn chỉ có thể xem phiếu hoàn trả do chính mình tạo.");
+                throw new AccessDeniedException("Bạn chỉ có thể xem phiếu hoàn trả do chính mình tạo.");
             }
             return;
         }
 
         if (isManager) {
-            if (pr.getStatus() == PurchaseReturnStatus.DRAFT || pr.getStatus() == PurchaseReturnStatus.CANCELLED) {
+            if (pr.getStatus() == PurchaseReturnStatus.RETURNED || pr.getStatus() == PurchaseReturnStatus.CANCELLED) {
                 if (pr.getCreatedBy() == null || currentUserId == null || !currentUserId.equals(pr.getCreatedBy())) {
-                    throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Quản lý chỉ xem được phiếu nháp hoặc phiếu đã hủy do chính mình tạo.");
+                    throw new AccessDeniedException("Quản lý chỉ xem được phiếu đã trả về kho hoặc phiếu đã hủy do chính mình tạo.");
                 }
             }
         }
     }
 
-    private void validateDates(Instant fromDate, Instant toDate) {
-        if (fromDate != null && toDate != null && fromDate.isAfter(toDate)) {
-            throw new BadRequestException("Thời gian bắt đầu (fromDate) phải trước hoặc bằng thời gian kết thúc (toDate).");
-        }
-    }
-
-    private Long getCurrentUserId() {
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        if (auth != null && auth.getPrincipal() instanceof CustomUserDetails userDetails) {
-            return userDetails.getId();
-        }
-        return null;
-    }
-
-    private boolean hasRole(String roleName) {
-        Authentication auth = SecurityContextHolder.getContext().getAuthentication();
-        if (auth == null) return false;
-        String target = "ROLE_" + roleName;
-        return auth.getAuthorities().stream()
-                .anyMatch(a -> a.getAuthority().equals(target));
-    }
-
-    private ResponseStatusException conflict(String message) {
-        return new ResponseStatusException(HttpStatus.CONFLICT, message);
+    private ConflictException conflict(String message) {
+        return new ConflictException(message);
     }
 }

@@ -12,6 +12,10 @@ import com.datn.pc_store.modules.purchasereturn.repository.PurchaseReturnReposit
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.Map;
+
 @Component
 @RequiredArgsConstructor
 public class PurchaseReturnDeliveryHandler implements DeliveryResourceHandler {
@@ -38,6 +42,18 @@ public class PurchaseReturnDeliveryHandler implements DeliveryResourceHandler {
     }
 
     @Override
+    public Map<Long, String> getResourceCodes(Collection<Long> resourceIds) {
+        if (resourceIds == null || resourceIds.isEmpty()) {
+            return Map.of();
+        }
+        Map<Long, String> codes = new HashMap<>();
+        for (PurchaseReturn pr : purchaseReturnRepository.findAllById(resourceIds)) {
+            codes.put(pr.getId(), pr.getCode());
+        }
+        return codes;
+    }
+
+    @Override
     public void onTerminalStatus(Long resourceId, DeliveryStatus status) {
         PurchaseReturn purchaseReturn = lockReturn(resourceId);
         if (purchaseReturn.getStatus() != PurchaseReturnStatus.DELIVERING) {
@@ -45,7 +61,7 @@ public class PurchaseReturnDeliveryHandler implements DeliveryResourceHandler {
         }
 
         boolean delivered = status == DeliveryStatus.DELIVERED;
-        purchaseReturn.setStatus(delivered ? PurchaseReturnStatus.RETURNED : PurchaseReturnStatus.CANCELLED);
+        purchaseReturn.setStatus(delivered ? PurchaseReturnStatus.COMPLETED : PurchaseReturnStatus.RETURNED);
         for (PurchaseReturnItem item : purchaseReturn.getItems()) {
             if (item.getProductSerial() != null) {
                 item.getProductSerial().setStatus(delivered

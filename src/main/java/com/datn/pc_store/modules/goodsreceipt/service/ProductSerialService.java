@@ -3,6 +3,7 @@ package com.datn.pc_store.modules.goodsreceipt.service;
 import com.datn.pc_store.common.dto.PageResponse;
 import com.datn.pc_store.common.exception.BadRequestException;
 import com.datn.pc_store.common.exception.ResourceNotFoundException;
+import com.datn.pc_store.common.util.PaginationUtils;
 import com.datn.pc_store.modules.goodsreceipt.dto.ProductSerialResponse;
 import com.datn.pc_store.modules.goodsreceipt.entity.ProductSerial;
 import com.datn.pc_store.modules.goodsreceipt.enums.ProductSerialStatus;
@@ -51,12 +52,7 @@ public class ProductSerialService {
         if (!productRepository.existsById(productId)) {
             throw new ResourceNotFoundException("Sản phẩm", "id", productId);
         }
-        for (var sort : pageable.getSort()) {
-            if (!SORTABLE_FIELDS.contains(sort.getProperty())) {
-                throw new BadRequestException("Trường sắp xếp không hợp lệ: " + sort.getProperty()
-                        + ". Sử dụng sort=createdDate,desc hoặc bỏ tham số sort để dùng mặc định.");
-            }
-        }
+        PaginationUtils.validateSort(pageable, SORTABLE_FIELDS);
         Page<com.datn.pc_store.modules.goodsreceipt.entity.ProductSerial> page =
                 productSerialRepository.findActiveSerialsByProduct(productId, status, pageable);
         return PageResponse.of(page.map(goodsReceiptMapper::toSerialResponse));
@@ -76,12 +72,7 @@ public class ProductSerialService {
         if (productId != null && !productRepository.existsById(productId)) {
             throw new ResourceNotFoundException("Sản phẩm", "id", productId);
         }
-        for (var sort : pageable.getSort()) {
-            if (!SORTABLE_FIELDS.contains(sort.getProperty())) {
-                throw new BadRequestException("Trường sắp xếp không hợp lệ: " + sort.getProperty()
-                        + ". Sử dụng sort=createdDate,desc hoặc bỏ tham số sort để dùng mặc định.");
-            }
-        }
+        PaginationUtils.validateSort(pageable, SORTABLE_FIELDS);
         String cleanKeyword = (keyword != null && !keyword.trim().isEmpty()) ? keyword.trim() : null;
         Page<ProductSerial> page = productSerialRepository.searchSerials(
                 supplierId, productId, status, cleanKeyword, pageable
@@ -89,10 +80,18 @@ public class ProductSerialService {
         return PageResponse.of(page.map(goodsReceiptMapper::toSerialResponse));
     }
 
+    private static final Set<ProductSerialStatus> WAREHOUSE_EDITABLE_STATUSES = Set.of(
+            ProductSerialStatus.GOOD_CONDITION,
+            ProductSerialStatus.DEFECTIVE,
+            ProductSerialStatus.IN_STOCK,
+            ProductSerialStatus.PENDING_RETURN
+    );
+
     @Transactional
     public ProductSerialResponse updateStatus(Long id, ProductSerialStatus newStatus) {
         ProductSerial ps = productSerialRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Serial sản phẩm", "id", id));
+        validateManualStatusChange(ps, newStatus);
         ps.setStatus(newStatus);
         ProductSerial saved = productSerialRepository.save(ps);
         return goodsReceiptMapper.toSerialResponse(saved);
@@ -103,11 +102,32 @@ public class ProductSerialService {
         if (serialNumbers == null || serialNumbers.isEmpty()) {
             return List.of();
         }
-        List<ProductSerial> serials = productSerialRepository.findAllBySerialNumberIn(serialNumbers);
+        Set<String> cleanNumbers = serialNumbers.stream()
+                .filter(s -> s != null && !s.isBlank())
+                .map(String::trim)
+                .collect(java.util.stream.Collectors.toSet());
+        if (cleanNumbers.isEmpty()) {
+            return List.of();
+        }
+        List<ProductSerial> serials = productSerialRepository.lockActiveBySerialNumbers(cleanNumbers);
         for (ProductSerial ps : serials) {
+            validateManualStatusChange(ps, newStatus);
             ps.setStatus(newStatus);
         }
         List<ProductSerial> saved = productSerialRepository.saveAll(serials);
         return saved.stream().map(goodsReceiptMapper::toSerialResponse).toList();
+    }
+
+    private void validateManualStatusChange(ProductSerial ps, ProductSerialStatus newStatus) {
+        if (ps.isTerminated()) {
+            throw new BadRequestException("Serial '" + ps.getSerialNumber() + "' đã kết thúc, không thể thay đổi trạng thái.");
+        }
+        if (!WAREHOUSE_EDITABLE_STATUSES.contains(ps.getStatus())) {
+            throw new BadRequestException("Serial '" + ps.getSerialNumber() + "' đang thuộc quy trình "
+                    + ps.getStatus() + ", không thể cập nhật thủ công.");
+        }
+        if (!WAREHOUSE_EDITABLE_STATUSES.contains(newStatus)) {
+            throw new BadRequestException("Không thể chuyển thủ công serial sang trạng thái quy trình: " + newStatus);
+        }
     }
 }

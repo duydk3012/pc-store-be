@@ -2,8 +2,10 @@ package com.datn.pc_store.modules.order.service;
 
 import com.datn.pc_store.common.dto.PageResponse;
 import com.datn.pc_store.common.exception.BadRequestException;
+import com.datn.pc_store.common.exception.ConflictException;
 import com.datn.pc_store.common.exception.DuplicateResourceException;
 import com.datn.pc_store.common.exception.ResourceNotFoundException;
+import com.datn.pc_store.common.util.PaginationUtils;
 import com.datn.pc_store.modules.delivery.enums.DeliveryResourceType;
 import com.datn.pc_store.modules.delivery.service.DeliveryService;
 import com.datn.pc_store.modules.goodsreceipt.entity.ProductSerial;
@@ -19,15 +21,27 @@ import com.datn.pc_store.modules.order.mapper.OrderMapper;
 import com.datn.pc_store.modules.order.repository.OrderItemSerialRepository;
 import com.datn.pc_store.modules.order.repository.OrderRepository;
 import com.datn.pc_store.modules.order.util.OrderAddressHelper;
+import com.datn.pc_store.modules.payment.entity.Payment;
+import com.datn.pc_store.modules.payment.repository.PaymentRepository;
+import com.datn.pc_store.modules.payment.service.PaymentService;
 import com.datn.pc_store.modules.product.entity.Product;
 import com.datn.pc_store.modules.product.enums.ProductStatus;
+import com.datn.pc_store.modules.product.enums.ProductType;
+import com.datn.pc_store.modules.product.repository.BuildingPcRepository;
 import com.datn.pc_store.modules.product.repository.ProductRepository;
+import com.datn.pc_store.modules.product.service.ProductStockService;
+import com.datn.pc_store.modules.systemlog.dto.SystemLogCreateCommand;
+import com.datn.pc_store.modules.systemlog.enums.SystemLogAction;
+import com.datn.pc_store.modules.systemlog.enums.SystemLogModule;
+import com.datn.pc_store.modules.systemlog.event.SystemLogPublisher;
 import com.datn.pc_store.modules.user.entity.User;
 import com.datn.pc_store.modules.user.enums.UserStatus;
 import com.datn.pc_store.modules.user.repository.UserRepository;
+import com.datn.pc_store.modules.warranty.service.WarrantyActivationService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
+import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
@@ -53,9 +67,15 @@ public class OrderService {
     private final ProductSerialRepository productSerialRepository;
     private final UserRepository userRepository;
     private final ProductRepository productRepository;
+    private final BuildingPcRepository buildingPcRepository;
     private final OrderMapper orderMapper;
     private final OrderSerialService orderSerialService;
-    private final com.datn.pc_store.modules.warranty.service.WarrantyActivationService warrantyActivationService;
+    private final WarrantyActivationService warrantyActivationService;
+    private final InvoiceService invoiceService;
+    private final PaymentService paymentService;
+    private final PaymentRepository paymentRepository;
+    private final SystemLogPublisher systemLogPublisher;
+    private final ProductStockService productStockService;
 
     @Transactional(readOnly = true)
     public PageResponse<OrderResponse> getAllOrders(
@@ -67,13 +87,8 @@ public class OrderService {
             Instant toDate,
             Pageable pageable
     ) {
-        validateDateRange(fromDate, toDate);
-        for (var sort : pageable.getSort()) {
-            if (!SORTABLE_FIELDS.contains(sort.getProperty())) {
-                throw new BadRequestException("Trường sắp xếp không hợp lệ: " + sort.getProperty()
-                        + ". Trường cho phép: " + String.join(", ", SORTABLE_FIELDS));
-            }
-        }
+        PaginationUtils.validateDateRange(fromDate, toDate);
+        PaginationUtils.validateSort(pageable, SORTABLE_FIELDS);
 
         Page<Order> page = orderRepository.searchOrders(
                 keyword != null && !keyword.isBlank() ? keyword.trim() : null,
@@ -85,11 +100,35 @@ public class OrderService {
                 pageable
         );
 
-        List<OrderResponse> content = page.getContent().stream()
-                .map(this::mapOrderWithSerials)
+        List<Order> orders = page.getContent();
+        Map<Long, Map<Long, List<String>>> orderSerialsMap = new HashMap<>();
+        if (!orders.isEmpty()) {
+            List<Long> orderIds = orders.stream().map(Order::getId).toList();
+            for (Object[] row : orderItemSerialRepository.findAllWithOrderIdByOrderIdIn(orderIds)) {
+                Long orderId = (Long) row[0];
+                OrderItemSerial ois = (OrderItemSerial) row[1];
+                ProductSerial ps = ois.getProductSerial();
+                if (ps != null && ps.getSerialNumber() != null) {
+                    orderSerialsMap
+                            .computeIfAbsent(orderId, k -> new HashMap<>())
+                            .computeIfAbsent(ois.getOrderItemId(), k -> new ArrayList<>())
+                            .add(ps.getSerialNumber());
+                }
+            }
+        }
+
+        List<OrderResponse> content = orders.stream()
+                .map(o -> {
+                    Map<Long, List<String>> itemSerialMap = orderSerialsMap.getOrDefault(o.getId(), Collections.emptyMap());
+                    if (paymentRepository == null) {
+                        return orderMapper.toResponse(o, itemSerialMap);
+                    }
+                    Payment latestPayment = paymentRepository.findFirstByOrderIdOrderByIdDesc(o.getId()).orElse(null);
+                    return orderMapper.toResponse(o, itemSerialMap, latestPayment);
+                })
                 .toList();
 
-        return PageResponse.of(new org.springframework.data.domain.PageImpl<>(
+        return PageResponse.of(new PageImpl<>(
                 content, pageable, page.getTotalElements()
         ));
     }
@@ -138,8 +177,14 @@ public class OrderService {
 
         User user = userRepository.findById(targetUserId)
                 .orElseThrow(() -> new ResourceNotFoundException("Khách hàng", "id", targetUserId));
-        if (user.isDeleted() || user.getStatus() == UserStatus.BANNED) {
-            throw new BadRequestException("Tài khoản khách hàng này đang bị khóa hoặc không hợp lệ.");
+        if (user.isDeleted() || user.getStatus() != UserStatus.ACTIVE) {
+            throw new BadRequestException("Tài khoản khách hàng này đang bị khóa hoặc không hoạt động.");
+        }
+
+        boolean hasAnySerial = req.getItems().stream()
+                .anyMatch(it -> it.getSerialNumbers() != null && !it.getSerialNumbers().isEmpty());
+        if (!isStaffOrAdmin && hasAnySerial) {
+            throw new BadRequestException("Khách hàng không được tự chỉ định mã serial khi đặt hàng.");
         }
 
         // Mã đơn hàng
@@ -153,33 +198,122 @@ public class OrderService {
             code = generateUniqueOrderCode();
         }
 
-        // Xử lý các dòng sản phẩm
+        // Batch-load sản phẩm và kiểm tra tồn kho khả dụng
+        Set<Long> requestedProductIds = req.getItems().stream()
+                .map(OrderItemRequest::getProductId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+        Map<Long, Product> productMap = new LinkedHashMap<>();
+        for (Product p : productRepository.findAllById(requestedProductIds)) {
+            if (p != null && p.getId() != null) {
+                productMap.put(p.getId(), p);
+            }
+        }
+
+        Map<Long, Integer> requiredQtyByProduct = new LinkedHashMap<>();
+        Map<Long, Integer> requestedWithoutSerialMap = new LinkedHashMap<>();
+        Set<Long> orderedProductIds = new LinkedHashSet<>();
+
+        for (OrderItemRequest itemReq : req.getItems()) {
+            Product product = productMap.get(itemReq.getProductId());
+            if (product == null) {
+                product = productRepository.findById(itemReq.getProductId())
+                        .orElseThrow(() -> new ResourceNotFoundException("Sản phẩm", "id", itemReq.getProductId()));
+                productMap.put(product.getId(), product);
+            }
+            if (product.isDeleted() || product.getStatus() == ProductStatus.INACTIVE) {
+                throw new BadRequestException("Sản phẩm '" + product.getName() + "' (ID: "
+                        + product.getId() + ") đang tạm ngưng kinh doanh.");
+            }
+            if (product.getStatus() == ProductStatus.OUT_OF_STOCK) {
+                throw new BadRequestException("Sản phẩm '" + product.getName() + "' (ID: "
+                        + product.getId() + ") hiện đã hết hàng.");
+            }
+            int qty = itemReq.getQuantity() != null && itemReq.getQuantity() > 0 ? itemReq.getQuantity() : 1;
+            if (product.getProductType() == ProductType.PC && buildingPcRepository != null) {
+                var components = buildingPcRepository.findByPcId(product.getId());
+                for (var comp : components) {
+                    int compNeed = Math.multiplyExact(comp.getQuantity(), qty);
+                    requiredQtyByProduct.merge(comp.getProductId(), compNeed, Math::addExact);
+                }
+            } else {
+                requiredQtyByProduct.merge(product.getId(), qty, Math::addExact);
+                if (itemReq.getSerialNumbers() == null || itemReq.getSerialNumbers().isEmpty()) {
+                    requestedWithoutSerialMap.merge(product.getId(), qty, Math::addExact);
+                }
+            }
+            orderedProductIds.add(product.getId());
+        }
+
+        if (productStockService != null && !requestedWithoutSerialMap.isEmpty()) {
+            List<Product> productsWithoutSerial = requestedWithoutSerialMap.keySet().stream()
+                    .map(productMap::get)
+                    .filter(Objects::nonNull)
+                    .toList();
+            Map<Long, Integer> availableMap = productStockService.getAvailableStockMap(productsWithoutSerial);
+            for (Map.Entry<Long, Integer> entry : requestedWithoutSerialMap.entrySet()) {
+                Product p = productMap.get(entry.getKey());
+                int available = availableMap.getOrDefault(entry.getKey(), 0);
+                if (available <= 0) {
+                    throw new ConflictException("Sản phẩm '" + p.getName() + "' hiện đã hết hàng.");
+                }
+                if (entry.getValue() > available) {
+                    throw new ConflictException("Sản phẩm '" + p.getName() + "' chỉ còn "
+                            + available + " sản phẩm khả dụng.");
+                }
+            }
+        } else {
+            for (Map.Entry<Long, Integer> entry : requiredQtyByProduct.entrySet()) {
+                long availableInStock = productSerialRepository.countByProductIdAndStatusAndIsTerminatedFalse(
+                        entry.getKey(), ProductSerialStatus.IN_STOCK);
+                if (availableInStock < entry.getValue()) {
+                    Product p = productMap.get(entry.getKey());
+                    String name = p != null ? p.getName() : ("ID " + entry.getKey());
+                    throw new BadRequestException("Sản phẩm '" + name + "' không đủ tồn kho khả dụng (còn "
+                            + availableInStock + ", yêu cầu " + entry.getValue() + ").");
+                }
+            }
+        }
+
+        // Xử lý các dòng sản phẩm — tuyệt đối không tin tưởng đơn giá/giảm giá từ phía khách hàng
         List<OrderItem> orderItems = new ArrayList<>();
         long runningTotal = 0L;
         long totalItemDiscounts = 0L;
 
         for (OrderItemRequest itemReq : req.getItems()) {
-            Product product = productRepository.findById(itemReq.getProductId())
-                    .orElseThrow(() -> new ResourceNotFoundException("Sản phẩm", "id", itemReq.getProductId()));
-
-            if (product.isDeleted() || product.getStatus() == ProductStatus.INACTIVE) {
-                throw new BadRequestException("Sản phẩm '" + product.getName() + "' (ID: "
-                        + product.getId() + ") đang tạm ngưng kinh doanh.");
+            Product product = productMap.get(itemReq.getProductId());
+            Long catalogPrice = product.getPrice();
+            long unitPrice;
+            if (isStaffOrAdmin && itemReq.getUnitPrice() != null && itemReq.getUnitPrice() > 0) {
+                unitPrice = itemReq.getUnitPrice();
+            } else {
+                if (catalogPrice == null || catalogPrice <= 0) {
+                    throw new BadRequestException("Sản phẩm '" + product.getName() + "' chưa được thiết lập giá bán hợp lệ.");
+                }
+                unitPrice = catalogPrice;
             }
 
-            long unitPrice = (itemReq.getUnitPrice() != null && itemReq.getUnitPrice() > 0)
-                    ? itemReq.getUnitPrice()
-                    : (product.getPrice() != null ? product.getPrice() : 0L);
-
             int quantity = itemReq.getQuantity() != null && itemReq.getQuantity() > 0 ? itemReq.getQuantity() : 1;
-            long itemDiscount = (itemReq.getDiscountAmount() != null && itemReq.getDiscountAmount() > 0)
-                    ? itemReq.getDiscountAmount()
-                    : 0L;
+            long lineGross;
+            try {
+                lineGross = Math.multiplyExact(unitPrice, (long) quantity);
+            } catch (ArithmeticException ex) {
+                throw new BadRequestException("Thành tiền dòng sản phẩm vượt giới hạn cho phép.");
+            }
 
-            long itemSubtotal = Math.max(0, (unitPrice * quantity) - itemDiscount);
+            long itemDiscount = 0L;
+            if (isStaffOrAdmin && itemReq.getDiscountAmount() != null && itemReq.getDiscountAmount() > 0) {
+                itemDiscount = itemReq.getDiscountAmount();
+                if (itemDiscount > lineGross) {
+                    throw new BadRequestException("Giảm giá dòng sản phẩm không được lớn hơn thành tiền.");
+                }
+            }
+
+            long itemSubtotal = lineGross - itemDiscount;
 
             OrderItem orderItem = OrderItem.builder()
                     .productId(product.getId())
+                    .product(product)
                     .quantity(quantity)
                     .unitPrice(unitPrice)
                     .discountAmount(itemDiscount)
@@ -187,15 +321,24 @@ public class OrderService {
                     .build();
 
             orderItems.add(orderItem);
-            runningTotal += (unitPrice * quantity);
-            totalItemDiscounts += itemDiscount;
+            try {
+                runningTotal = Math.addExact(runningTotal, lineGross);
+                totalItemDiscounts = Math.addExact(totalItemDiscounts, itemDiscount);
+            } catch (ArithmeticException ex) {
+                throw new BadRequestException("Tổng tiền đơn hàng vượt giới hạn cho phép.");
+            }
         }
 
-        long orderLevelDiscount = (req.getDiscountAmount() != null && req.getDiscountAmount() > 0)
-                ? req.getDiscountAmount()
-                : 0L;
+        long orderLevelDiscount = 0L;
+        if (isStaffOrAdmin && req.getDiscountAmount() != null && req.getDiscountAmount() > 0) {
+            orderLevelDiscount = req.getDiscountAmount();
+        }
+        long afterItemDiscount = runningTotal - totalItemDiscounts;
+        if (orderLevelDiscount > afterItemDiscount) {
+            throw new BadRequestException("Giảm giá đơn hàng không được vượt quá giá trị còn lại của đơn.");
+        }
         long finalDiscountAmount = totalItemDiscounts + orderLevelDiscount;
-        long finalAmount = Math.max(0, runningTotal - finalDiscountAmount);
+        long finalAmount = runningTotal - finalDiscountAmount;
 
         // Lưu thông tin người nhận & ghi chú qua OrderAddressHelper
         String encodedAddress = OrderAddressHelper.encodeAddress(
@@ -210,6 +353,7 @@ public class OrderService {
         Order order = Order.builder()
                 .code(code)
                 .userId(targetUserId)
+                .user(user)
                 .type(orderType)
                 .totalAmount(runningTotal)
                 .discountAmount(finalDiscountAmount)
@@ -223,12 +367,34 @@ public class OrderService {
             order.getItems().add(oi);
         }
 
-        Order saved = orderRepository.save(order);
-        if (req.getItems() != null && req.getItems().stream().anyMatch(it -> it.getSerialNumbers() != null && !it.getSerialNumbers().isEmpty())) {
+        Order saved = orderRepository.saveAndFlush(order);
+        if (hasAnySerial) {
             orderSerialService.reserve(saved, req.getItems());
+            orderRepository.flush();
+        }
+        if (productStockService != null && !orderedProductIds.isEmpty()) {
+            productStockService.syncProductStockStatus(orderedProductIds);
+        }
+        if (paymentService != null) {
+            paymentService.initPaymentForNewOrder(saved, req.getPaymentMethod());
         }
         log.info("Đã tạo đơn hàng mới id={}, code={}, userId={}, finalAmount={}",
                 saved.getId(), saved.getCode(), saved.getUserId(), saved.getFinalAmount());
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.ORDER)
+                    .action(SystemLogAction.CREATE)
+                    .resourceType("ORDER")
+                    .resourceId(saved.getId())
+                    .resourceCode(saved.getCode())
+                    .description("Tạo đơn bán hàng mới " + saved.getCode() + " với tổng thanh toán " + saved.getFinalAmount())
+                    .detailMap(Map.of(
+                            "orderCode", saved.getCode(),
+                            "finalAmount", saved.getFinalAmount(),
+                            "type", saved.getType().name()
+                    ))
+                    .build());
+        }
 
         return mapOrderWithSerials(saved);
     }
@@ -254,44 +420,84 @@ public class OrderService {
                     throw new BadRequestException("Đơn hàng ở trạng thái '" + currentStatus + "' không thể tự hủy.");
                 }
             } else if (newStatus == OrderStatus.COMPLETED) {
-                if (currentStatus != OrderStatus.PROCESSING) {
-                    throw new BadRequestException("Chỉ có thể xác nhận nhận hàng khi đơn đang trong quá trình xử lý/vận chuyển.");
+                if (currentStatus != OrderStatus.DELIVERING) {
+                    throw new BadRequestException("Chỉ có thể xác nhận nhận hàng khi đơn đang trong quá trình vận chuyển.");
                 }
             } else {
                 throw new BadRequestException("Khách hàng chỉ được phép hủy đơn chờ duyệt hoặc xác nhận nhận hàng.");
             }
         }
 
-        if (newStatus == OrderStatus.COMPLETED
-                && (currentStatus == OrderStatus.PENDING || currentStatus == OrderStatus.CONFIRMED
-                    || currentStatus == OrderStatus.PROCESSING)) {
+        if (currentStatus == OrderStatus.DELIVERING
+                && (newStatus == OrderStatus.COMPLETED || newStatus == OrderStatus.CANCELLED || newStatus == OrderStatus.RETURNED)
+                && deliveryService.existsForResource(DeliveryResourceType.ORDER, id)) {
+            throw new BadRequestException("Đơn đang có vận đơn; hãy cập nhật trạng thái vận đơn để hoàn tất hoặc hủy giao.");
+        }
+
+        // Kiểm tra máy trạng thái hợp lệ (throw BadRequestException nếu sai luồng)
+        validateStatusTransition(currentStatus, newStatus, order.getType(), isStaffOrAdmin);
+
+        if (newStatus == OrderStatus.COMPLETED) {
             if (deliveryService.existsForResource(DeliveryResourceType.ORDER, id)) {
                 throw new BadRequestException("Đơn đã có vận đơn; hãy cập nhật vận đơn sang DELIVERED để hoàn tất.");
             }
             orderSerialService.markSold(id);
             order.setStatus(OrderStatus.COMPLETED);
             warrantyActivationService.activateForCompletedOrder(order);
-            return mapOrderWithSerials(orderRepository.save(order));
+            Order savedOrder = saveAndFlushOrder(order);
+            if (productStockService != null) {
+                productStockService.syncProductStockStatus(extractProductIds(savedOrder));
+            }
+            invoiceService.createInvoiceForCompletedOrder(savedOrder);
+            if (paymentService != null) {
+                paymentService.completePaymentForOrder(savedOrder);
+            }
+            if (systemLogPublisher != null) {
+                systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                        .module(SystemLogModule.ORDER)
+                        .action(SystemLogAction.UPDATE_STATUS)
+                        .resourceType("ORDER")
+                        .resourceId(savedOrder.getId())
+                        .resourceCode(savedOrder.getCode())
+                        .description("Cập nhật trạng thái đơn hàng " + savedOrder.getCode() + " từ " + currentStatus + " sang " + newStatus)
+                        .detailMap(Map.of("oldStatus", currentStatus.name(), "newStatus", newStatus.name()))
+                        .build());
+            }
+            return mapOrderWithSerials(savedOrder);
         }
 
-        if (currentStatus == OrderStatus.PROCESSING
-                && (newStatus == OrderStatus.COMPLETED || newStatus == OrderStatus.CANCELLED || newStatus == OrderStatus.RETURNED)) {
-            throw new BadRequestException("Đơn đã bắt đầu giao; hãy cập nhật trạng thái vận đơn để hoàn tất hoặc hủy giao.");
-        }
-
-        // Kiểm tra logic luồng chuyển đổi trạng thái hợp lệ
-        validateStatusTransition(currentStatus, newStatus);
-
-        if (newStatus == OrderStatus.CANCELLED || newStatus == OrderStatus.REJECTED) {
-            orderSerialService.release(id);
+        if (newStatus == OrderStatus.DELIVERING) {
+            orderSerialService.markDelivering(id);
+        } else if (newStatus == OrderStatus.CANCELLED || newStatus == OrderStatus.REJECTED || newStatus == OrderStatus.RETURNED) {
+            if (currentStatus == OrderStatus.COMPLETED && newStatus == OrderStatus.RETURNED) {
+                orderSerialService.releaseIncludingSold(id);
+            } else {
+                orderSerialService.release(id);
+            }
+            invoiceService.cancelInvoiceForOrder(id);
+            if (paymentService != null) {
+                paymentService.cancelPendingPaymentsForOrder(id);
+            }
         }
 
         order.setStatus(newStatus);
-        Order updated = orderRepository.save(order);
+        Order updated = saveAndFlushOrder(order);
+        if (productStockService != null
+                && (newStatus == OrderStatus.CANCELLED || newStatus == OrderStatus.REJECTED || newStatus == OrderStatus.RETURNED)) {
+            productStockService.syncProductStockStatus(extractProductIds(updated));
+        }
         log.info("Cập nhật trạng thái đơn hàng id={} từ {} sang {}", id, currentStatus, newStatus);
-
-        // ĐẶC BIỆT: CẬP NHẬT TRẠNG THÁI SERIAL THEO QUY TRÌNH BÁN HÀNG
-        handleSerialStatusTransition(id, newStatus);
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.ORDER)
+                    .action(SystemLogAction.UPDATE_STATUS)
+                    .resourceType("ORDER")
+                    .resourceId(updated.getId())
+                    .resourceCode(updated.getCode())
+                    .description("Cập nhật trạng thái đơn hàng " + updated.getCode() + " từ " + currentStatus + " sang " + newStatus)
+                    .detailMap(Map.of("oldStatus", currentStatus.name(), "newStatus", newStatus.name()))
+                    .build());
+        }
 
         return mapOrderWithSerials(updated);
     }
@@ -302,135 +508,177 @@ public class OrderService {
      */
     @Transactional
     public OrderResponse assignSerialsToOrder(Long orderId, Map<Long, List<String>> itemSerials) {
-        Order order = orderRepository.findById(orderId)
+        Order order = orderRepository.findForUpdate(orderId)
                 .orElseThrow(() -> new ResourceNotFoundException("Đơn hàng", "id", orderId));
+
+        if (order.getStatus() != OrderStatus.PENDING
+                && order.getStatus() != OrderStatus.CONFIRMED
+                && order.getStatus() != OrderStatus.DELIVERING) {
+            throw new BadRequestException("Không thể gán hoặc thay đổi serial cho đơn hàng ở trạng thái "
+                    + order.getStatus() + ".");
+        }
+
+        if (deliveryService.existsForResource(DeliveryResourceType.ORDER, orderId)) {
+            throw new BadRequestException("Đơn hàng đã bàn giao vận chuyển, không thể gán lại serial.");
+        }
 
         if (itemSerials == null || itemSerials.isEmpty()) {
             throw new BadRequestException("Danh sách serial quét gán không được để trống.");
         }
 
-        // Tìm tất cả order items thuộc đơn hàng này
         Map<Long, OrderItem> itemMap = order.getItems().stream()
                 .collect(Collectors.toMap(OrderItem::getId, item -> item));
 
+        Map<Long, List<String>> normalizedItemSerials = new LinkedHashMap<>();
+        Set<String> allRequestedSerials = new LinkedHashSet<>();
+
         for (Map.Entry<Long, List<String>> entry : itemSerials.entrySet()) {
             Long orderItemId = entry.getKey();
-            List<String> serialNumbers = entry.getValue();
-
             OrderItem item = itemMap.get(orderItemId);
             if (item == null) {
                 throw new BadRequestException("Mặt hàng id=" + orderItemId + " không thuộc đơn hàng " + order.getCode());
             }
 
-            if (serialNumbers == null || serialNumbers.isEmpty()) {
-                continue;
+            List<String> rawSerials = entry.getValue();
+            int receivedSize = rawSerials == null ? 0 : rawSerials.size();
+            if (receivedSize != item.getQuantity()) {
+                throw new BadRequestException("Mặt hàng ID " + orderItemId + " yêu cầu đúng "
+                        + item.getQuantity() + " mã serial nhưng nhận được " + receivedSize + " mã.");
             }
 
-            // Xóa các liên kết serial cũ của item này (nếu có để quét lại) và hoàn trả trạng thái IN_STOCK
+            List<String> trimmedList = new ArrayList<>(receivedSize);
+            for (String raw : rawSerials) {
+                if (raw == null || raw.isBlank()) {
+                    throw new BadRequestException("Mã serial không được để trống.");
+                }
+                String trimmed = raw.trim();
+                if (!allRequestedSerials.add(trimmed)) {
+                    throw new BadRequestException("Mã serial bị trùng lặp trong danh sách quét: " + trimmed);
+                }
+                trimmedList.add(trimmed);
+            }
+            normalizedItemSerials.put(orderItemId, trimmedList);
+        }
+
+        Set<Long> affectedProductIds = new LinkedHashSet<>();
+        for (Long orderItemId : normalizedItemSerials.keySet()) {
+            OrderItem item = itemMap.get(orderItemId);
+            affectedProductIds.add(item.getProductId());
+
             List<OrderItemSerial> existingOis = orderItemSerialRepository.findAllByOrderItemId(orderItemId);
             if (!existingOis.isEmpty()) {
                 List<Long> oldSerialIds = existingOis.stream().map(OrderItemSerial::getProductSerialId).toList();
-                List<ProductSerial> oldSerials = productSerialRepository.findAllByIdIn(oldSerialIds);
+                List<ProductSerial> oldSerials = productSerialRepository.lockByIds(oldSerialIds);
                 for (ProductSerial oldPs : oldSerials) {
-                    if (oldPs.getStatus() == ProductSerialStatus.PACKING) {
+                    if (oldPs.getStatus() == ProductSerialStatus.PACKING
+                            || oldPs.getStatus() == ProductSerialStatus.DELIVERING) {
                         oldPs.setStatus(ProductSerialStatus.IN_STOCK);
                     }
                 }
                 productSerialRepository.saveAll(oldSerials);
+                productSerialRepository.flush();
                 orderItemSerialRepository.deleteAll(existingOis);
+                orderItemSerialRepository.flush();
             }
-
-            // Tìm và kiểm tra các serial trong database
-            List<ProductSerial> serials = productSerialRepository.findAllBySerialNumberIn(serialNumbers);
-            if (serials.size() != serialNumbers.size()) {
-                Set<String> found = serials.stream().map(ProductSerial::getSerialNumber).collect(Collectors.toSet());
-                List<String> missing = serialNumbers.stream().filter(s -> !found.contains(s)).toList();
-                throw new BadRequestException("Các mã serial không tồn tại trong hệ thống: " + String.join(", ", missing));
-            }
-
-            for (ProductSerial ps : serials) {
-                if (!ps.getProductId().equals(item.getProductId())) {
-                    throw new BadRequestException("Serial '" + ps.getSerialNumber() + "' không thuộc sản phẩm ID: " + item.getProductId());
-                }
-                if (ps.getStatus() != ProductSerialStatus.IN_STOCK) {
-                    throw new BadRequestException("Serial '" + ps.getSerialNumber() + "' không còn trong kho (trạng thái hiện tại: " + ps.getStatus() + ")");
-                }
-
-                // Gán liên kết OrderItemSerial
-                OrderItemSerial ois = OrderItemSerial.builder()
-                        .orderItemId(orderItemId)
-                        .productSerialId(ps.getId())
-                        .build();
-                orderItemSerialRepository.save(ois);
-
-                // Cập nhật trạng thái serial thành PACKING (6 - Đang đóng gói)
-                ps.setStatus(ProductSerialStatus.PACKING);
-            }
-            productSerialRepository.saveAll(serials);
         }
 
-        // Cập nhật trạng thái đơn hàng sang PROCESSING (Đang đóng gói/xử lý) nếu đang ở CONFIRMED
-        if (order.getStatus() == OrderStatus.CONFIRMED || order.getStatus() == OrderStatus.PENDING) {
-            order.setStatus(OrderStatus.PROCESSING);
-            orderRepository.save(order);
+        List<ProductSerial> lockedSerials = productSerialRepository.lockActiveBySerialNumbers(allRequestedSerials);
+        Map<String, ProductSerial> serialByNumber = new HashMap<>();
+        for (ProductSerial ps : lockedSerials) {
+            if (serialByNumber.put(ps.getSerialNumber(), ps) != null) {
+                throw new BadRequestException("Có nhiều serial đang hoạt động cùng mã: " + ps.getSerialNumber());
+            }
+        }
+        if (serialByNumber.size() != allRequestedSerials.size()) {
+            List<String> missing = allRequestedSerials.stream()
+                    .filter(s -> !serialByNumber.containsKey(s))
+                    .toList();
+            throw new BadRequestException("Các mã serial không tồn tại trong hệ thống: " + String.join(", ", missing));
+        }
+
+        List<ProductSerial> serialsToSave = new ArrayList<>();
+        for (Map.Entry<Long, List<String>> entry : normalizedItemSerials.entrySet()) {
+            Long orderItemId = entry.getKey();
+            OrderItem item = itemMap.get(orderItemId);
+
+            for (String serialNumber : entry.getValue()) {
+                ProductSerial ps = serialByNumber.get(serialNumber);
+                if (ps == null || ps.isTerminated()) {
+                    throw new BadRequestException("Mã serial không tồn tại hoặc đã kết thúc: " + serialNumber);
+                }
+                if (!ps.getProductId().equals(item.getProductId())) {
+                    throw new BadRequestException("Serial '" + ps.getSerialNumber()
+                            + "' không thuộc sản phẩm ID: " + item.getProductId());
+                }
+                if (ps.getStatus() != ProductSerialStatus.IN_STOCK) {
+                    throw new BadRequestException("Serial '" + ps.getSerialNumber()
+                            + "' không còn trong kho (trạng thái hiện tại: " + ps.getStatus() + ")");
+                }
+
+                ps.setStatus(ProductSerialStatus.PACKING);
+                serialsToSave.add(ps);
+                orderItemSerialRepository.save(OrderItemSerial.builder()
+                        .orderItemId(orderItemId)
+                        .productSerialId(ps.getId())
+                        .productSerial(ps)
+                        .build());
+            }
+        }
+        productSerialRepository.saveAll(serialsToSave);
+        productSerialRepository.flush();
+        orderItemSerialRepository.flush();
+
+        List<OrderItemSerial> allOrderLinks = orderItemSerialRepository.findAllByOrderId(order.getId());
+        Map<Long, Long> assignedCounts = allOrderLinks.stream()
+                .collect(Collectors.groupingBy(OrderItemSerial::getOrderItemId, Collectors.counting()));
+        boolean allItemsFullyAssigned = !order.getItems().isEmpty() && order.getItems().stream()
+                .allMatch(it -> assignedCounts.getOrDefault(it.getId(), 0L) == it.getQuantity());
+
+        if (allItemsFullyAssigned
+                && (order.getStatus() == OrderStatus.CONFIRMED || order.getStatus() == OrderStatus.PENDING)) {
+            order.setStatus(OrderStatus.DELIVERING);
+            orderRepository.saveAndFlush(order);
+        }
+
+        if (productStockService != null && !affectedProductIds.isEmpty()) {
+            productStockService.syncProductStockStatus(affectedProductIds);
         }
 
         log.info("Đã quét và gán serial thành công cho đơn hàng id={}, chuyển trạng thái serial sang PACKING", orderId);
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.ORDER)
+                    .action(SystemLogAction.ASSIGN_SERIAL)
+                    .resourceType("ORDER")
+                    .resourceId(order.getId())
+                    .resourceCode(order.getCode())
+                    .description("Quét gán serial đóng gói cho đơn hàng " + order.getCode())
+                    .detailMap(Map.of("orderStatus", order.getStatus().name()))
+                    .build());
+        }
         return mapOrderWithSerials(order);
     }
 
     /**
      * Giai đoạn 3 Bước 5: Bàn giao cho ĐVVC
-     * Cập nhật trạng thái các mã serial thành DELIVERING (7 - Đang giao)
+     * Cập nhật trạng thái đơn và các mã serial thành DELIVERING (7 - Đang giao)
      */
     @Transactional
     public OrderResponse handoverToCarrier(Long orderId) {
-        Order order = orderRepository.findById(orderId)
+        Order order = orderRepository.findForUpdate(orderId)
+                .or(() -> orderRepository.findById(orderId))
                 .orElseThrow(() -> new ResourceNotFoundException("Đơn hàng", "id", orderId));
 
-        List<OrderItemSerial> serialLinks = orderItemSerialRepository.findAllByOrderId(orderId);
-        if (!serialLinks.isEmpty()) {
-            List<Long> serialIds = serialLinks.stream().map(OrderItemSerial::getProductSerialId).toList();
-            List<ProductSerial> serials = productSerialRepository.findAllByIdIn(serialIds);
-            for (ProductSerial ps : serials) {
-                ps.setStatus(ProductSerialStatus.DELIVERING);
-            }
-            productSerialRepository.saveAll(serials);
-            log.info("Đơn hàng id={} đã bàn giao ĐVVC, chuyển trạng thái {} serials sang DELIVERING", orderId, serials.size());
+        if (order.getStatus() != OrderStatus.CONFIRMED && order.getStatus() != OrderStatus.DELIVERING) {
+            throw new BadRequestException("Chỉ có thể bàn giao ĐVVC khi đơn ở trạng thái CONFIRMED hoặc DELIVERING.");
         }
+        orderSerialService.verifyAllAssigned(orderId);
+        orderSerialService.markDelivering(orderId);
+        order.setStatus(OrderStatus.DELIVERING);
+        orderRepository.save(order);
+        log.info("Đơn hàng id={} đã bàn giao ĐVVC, chuyển trạng thái serial sang DELIVERING", orderId);
 
         return mapOrderWithSerials(order);
-    }
-
-    /**
-     * Giai đoạn 4: Hoàn thành đơn hàng & cập nhật trạng thái serial sang SOLD (Đã bán)
-     */
-    private void handleSerialStatusTransition(Long orderId, OrderStatus newStatus) {
-        List<OrderItemSerial> serialLinks = orderItemSerialRepository.findAllByOrderId(orderId);
-        if (serialLinks.isEmpty()) {
-            return;
-        }
-
-        List<Long> serialIds = serialLinks.stream().map(OrderItemSerial::getProductSerialId).toList();
-        List<ProductSerial> serials = productSerialRepository.findAllByIdIn(serialIds);
-
-        if (newStatus == OrderStatus.COMPLETED) {
-            // Cập nhật lại trạng thái serial sau khi đã hoàn thành đơn hàng -> SOLD (8)
-            for (ProductSerial ps : serials) {
-                ps.setStatus(ProductSerialStatus.SOLD);
-            }
-            productSerialRepository.saveAll(serials);
-            log.info("QUY TRÌNH BÁN HÀNG HOÀN TẤT: Đã cập nhật {} serials của đơn hàng id={} sang trạng thái SOLD (Đã bán)",
-                    serials.size(), orderId);
-        } else if (newStatus == OrderStatus.CANCELLED || newStatus == OrderStatus.REJECTED || newStatus == OrderStatus.RETURNED) {
-            // Trả lại kho nếu hủy hoặc hoàn đơn
-            for (ProductSerial ps : serials) {
-                ps.setStatus(ProductSerialStatus.IN_STOCK);
-            }
-            productSerialRepository.saveAll(serials);
-            log.info("Đơn hàng id={} hủy/hoàn: Đã hoàn trả {} serials về trạng thái IN_STOCK (Trong kho)",
-                    serials.size(), orderId);
-        }
     }
 
     @Transactional
@@ -458,45 +706,66 @@ public class OrderService {
             throw new BadRequestException("Không thể xóa đơn hàng đã có bản ghi thanh toán.");
         }
 
+        String orderCode = order.getCode();
+        List<Long> productIds = extractProductIds(order);
         // Hoàn trả serial nếu có
-        List<OrderItemSerial> serialLinks = orderItemSerialRepository.findAllByOrderId(id);
-        if (!serialLinks.isEmpty()) {
-            List<Long> serialIds = serialLinks.stream().map(OrderItemSerial::getProductSerialId).toList();
-            List<ProductSerial> serials = productSerialRepository.findAllByIdIn(serialIds);
-            for (ProductSerial ps : serials) {
-                ps.setStatus(ProductSerialStatus.IN_STOCK);
-            }
-            productSerialRepository.saveAll(serials);
-            orderItemSerialRepository.deleteAll(serialLinks);
-        }
+        orderSerialService.release(id);
 
         orderRepository.delete(order);
-        log.info("Đã xóa vĩnh viễn đơn hàng id={}, code={}", id, order.getCode());
+        orderRepository.flush();
+        if (productStockService != null && !productIds.isEmpty()) {
+            productStockService.syncProductStockStatus(productIds);
+        }
+        log.info("Đã xóa vĩnh viễn đơn hàng id={}, code={}", id, orderCode);
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.ORDER)
+                    .action(SystemLogAction.DELETE)
+                    .resourceType("ORDER")
+                    .resourceId(id)
+                    .resourceCode(orderCode)
+                    .description("Xóa đơn hàng " + orderCode)
+                    .build());
+        }
     }
 
-    private void validateStatusTransition(OrderStatus from, OrderStatus to) {
-        if (from == OrderStatus.PENDING) {
-            if (to == OrderStatus.CONFIRMED || to == OrderStatus.REJECTED || to == OrderStatus.CANCELLED) {
-                return;
-            }
+    private Order saveAndFlushOrder(Order order) {
+        Order saved = orderRepository.saveAndFlush(order);
+        if (saved == null) {
+            saved = orderRepository.save(order);
         }
-        if (from == OrderStatus.CONFIRMED) {
-            if (to == OrderStatus.PROCESSING || to == OrderStatus.CANCELLED) {
-                return;
-            }
-        }
-        if (from == OrderStatus.PROCESSING) {
-            if (to == OrderStatus.COMPLETED || to == OrderStatus.CANCELLED || to == OrderStatus.RETURNED) {
-                return;
-            }
-        }
-        if (from == OrderStatus.COMPLETED) {
-            if (to == OrderStatus.RETURNED) {
-                return;
-            }
-        }
+        return saved != null ? saved : order;
+    }
 
-        log.warn("Chuyển trạng thái đơn hàng không theo chuỗi tiêu chuẩn: {} -> {}", from, to);
+    private List<Long> extractProductIds(Order order) {
+        if (order == null || order.getItems() == null || order.getItems().isEmpty()) {
+            return List.of();
+        }
+        return order.getItems().stream()
+                .map(OrderItem::getProductId)
+                .distinct()
+                .toList();
+    }
+
+    private void validateStatusTransition(OrderStatus from, OrderStatus to, OrderType type, boolean isStaffOrAdmin) {
+        boolean allowed = switch (from) {
+            case PENDING -> to == OrderStatus.CONFIRMED
+                    || to == OrderStatus.REJECTED
+                    || to == OrderStatus.CANCELLED
+                    || (isStaffOrAdmin && type == OrderType.IN_STORE && to == OrderStatus.COMPLETED);
+            case CONFIRMED -> to == OrderStatus.DELIVERING
+                    || to == OrderStatus.CANCELLED
+                    || (isStaffOrAdmin && to == OrderStatus.COMPLETED);
+            case DELIVERING -> to == OrderStatus.COMPLETED
+                    || to == OrderStatus.CANCELLED
+                    || to == OrderStatus.RETURNED;
+            case COMPLETED -> isStaffOrAdmin && to == OrderStatus.RETURNED;
+            case REJECTED, CANCELLED, RETURNED -> false;
+        };
+
+        if (!allowed) {
+            throw new BadRequestException("Không thể chuyển trạng thái đơn hàng từ " + from + " sang " + to + ".");
+        }
     }
 
     private OrderResponse mapOrderWithSerials(Order order) {
@@ -511,7 +780,11 @@ public class OrderService {
             }
         }
 
-        return orderMapper.toResponse(order, itemSerialMap);
+        if (paymentRepository == null) {
+            return orderMapper.toResponse(order, itemSerialMap);
+        }
+        Payment latestPayment = paymentRepository.findFirstByOrderIdOrderByIdDesc(order.getId()).orElse(null);
+        return orderMapper.toResponse(order, itemSerialMap, latestPayment);
     }
 
     private String generateUniqueOrderCode() {
@@ -524,11 +797,5 @@ public class OrderService {
             }
         }
         return "DH-" + UUID.randomUUID().toString().substring(0, 10).toUpperCase();
-    }
-
-    private void validateDateRange(Instant fromDate, Instant toDate) {
-        if (fromDate != null && toDate != null && fromDate.isAfter(toDate)) {
-            throw new BadRequestException("Thời điểm bắt đầu không được lớn hơn thời điểm kết thúc.");
-        }
     }
 }
