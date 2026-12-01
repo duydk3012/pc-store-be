@@ -44,8 +44,18 @@ public interface WarrantyRepository extends JpaRepository<Warranty, Long> {
         select w from Warranty w join OrderItemSerial s on s.id = w.orderItemSerialId
         join s.productSerial ps
         where lower(ps.serialNumber) = lower(:serialNumber)
+        order by ps.isTerminated asc, w.status desc, w.endDate desc, w.id desc
         """)
     List<Warranty> findBySerialNumber(@Param("serialNumber") String serialNumber);
+
+    @Query("""
+        select w from Warranty w
+        join OrderItemSerial s on s.id = w.orderItemSerialId
+        join OrderItem oi on oi.id = s.orderItemId
+        where oi.order.userId = :customerId
+        order by w.status desc, w.endDate desc, w.id desc
+        """)
+    List<Warranty> findAllByCustomerId(@Param("customerId") Long customerId);
 
     List<Warranty> findByOrderItemSerialId(Long orderItemSerialId);
 }

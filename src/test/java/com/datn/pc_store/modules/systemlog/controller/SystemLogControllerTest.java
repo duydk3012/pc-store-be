@@ -29,8 +29,10 @@ import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import java.time.Instant;
 import java.util.List;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
@@ -185,5 +187,49 @@ class SystemLogControllerTest {
                 .andExpect(jsonPath("$.successCount").value(9))
                 .andExpect(jsonPath("$.failedCount").value(1))
                 .andExpect(jsonPath("$.successRate").value(90.0));
+    }
+
+    @Test
+    @DisplayName("GET /api/admin/system-logs hỗ trợ lọc cả yyyy-MM-dd và ISO-8601, từ chối định dạng sai bằng 400")
+    void testGetLogsFlexibleDateParsing() throws Exception {
+        PageResponse<SystemLogResponse> emptyPage = PageResponse.of(
+                new PageImpl<>(List.of(), PageRequest.of(0, 20), 0)
+        );
+        when(systemLogService.getLogs(any(SystemLogFilterRequest.class), any(Pageable.class)))
+                .thenReturn(emptyPage);
+
+        // yyyy-MM-dd
+        mockMvc.perform(get("/api/admin/system-logs")
+                        .param("fromDate", "2026-12-01")
+                        .param("toDate", "2026-12-01")
+                        .accept(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk());
+
+        org.mockito.ArgumentCaptor<SystemLogFilterRequest> captor =
+                org.mockito.ArgumentCaptor.forClass(SystemLogFilterRequest.class);
+        verify(systemLogService).getLogs(captor.capture(), any(Pageable.class));
+        assertEquals(Instant.parse("2026-11-30T17:00:00Z"), captor.getValue().getFromDate());
+        assertEquals(Instant.parse("2026-12-01T16:59:59.999999999Z"), captor.getValue().getToDate());
+
+        // ISO-8601
+        mockMvc.perform(get("/api/admin/system-logs")
+                        .param("fromDate", "2026-12-01T00:00:00Z")
+                        .param("toDate", "2026-12-01T23:59:59Z")
+                        .accept(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk());
+
+        // Summary với yyyy-MM-dd
+        when(systemLogService.getSummary(any(), any())).thenReturn(SystemLogSummaryResponse.builder().build());
+        mockMvc.perform(get("/api/admin/system-logs/summary")
+                        .param("fromDate", "2026-12-01")
+                        .param("toDate", "2026-12-01")
+                        .accept(MediaType.APPLICATION_JSON))
+                .andExpect(status().isOk());
+
+        // Sai định dạng -> 400 Bad Request
+        mockMvc.perform(get("/api/admin/system-logs/summary")
+                        .param("fromDate", "not-a-date")
+                        .accept(MediaType.APPLICATION_JSON))
+                .andExpect(status().isBadRequest());
     }
 }

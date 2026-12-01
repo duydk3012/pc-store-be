@@ -140,6 +140,22 @@ public class PaymentService {
         }
 
         log.info("Đã đăng ký phương thức thanh toán COD cho đơn hàng id={}, code={}", order.getId(), order.getCode());
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.PAYMENT)
+                    .action(SystemLogAction.CREATE)
+                    .resourceType("PAYMENT")
+                    .resourceId(targetPayment.getId())
+                    .resourceCode(targetPayment.getTransactionCode())
+                    .description("Đăng ký thanh toán COD cho đơn hàng " + order.getCode())
+                    .detailMap(SystemLogPublisher.details(
+                            "orderId", order.getId(),
+                            "orderCode", order.getCode(),
+                            "amount", targetPayment.getAmount(),
+                            "method", "COD"
+                    ))
+                    .build());
+        }
         return toPaymentResponse(targetPayment, order.getCode());
     }
 
@@ -300,6 +316,23 @@ public class PaymentService {
             String detail = subReturnMessage.isBlank() ? returnMessage : (returnMessage + " (" + subReturnMessage + ")");
             log.warn("Tạo giao dịch ZaloPay thất bại cho đơn hàng id={}, returnCode={}, msg={}",
                     order.getId(), returnCode, detail);
+            if (systemLogPublisher != null) {
+                systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                        .module(SystemLogModule.PAYMENT)
+                        .action(SystemLogAction.CREATE)
+                        .status(SystemLogStatus.FAILED)
+                        .resourceType("PAYMENT")
+                        .resourceCode(appTransId)
+                        .description("Khởi tạo giao dịch ZaloPay thất bại cho đơn hàng " + order.getCode() + ": " + detail)
+                        .detailMap(SystemLogPublisher.details(
+                                "orderId", order.getId(),
+                                "orderCode", order.getCode(),
+                                "appTransId", appTransId,
+                                "returnCode", returnCode,
+                                "reason", detail
+                        ))
+                        .build());
+            }
             throw new BadRequestException("Không thể khởi tạo giao dịch ZaloPay: " + detail);
         }
 
@@ -320,6 +353,24 @@ public class PaymentService {
 
         log.info("Đã tạo giao dịch ZaloPay thành công cho đơn hàng id={}, appTransId={}, paymentId={}",
                 order.getId(), appTransId, savedPayment.getId());
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.PAYMENT)
+                    .action(SystemLogAction.CREATE)
+                    .status(SystemLogStatus.SUCCESS)
+                    .resourceType("PAYMENT")
+                    .resourceId(savedPayment.getId())
+                    .resourceCode(appTransId)
+                    .description("Khởi tạo giao dịch thanh toán ZaloPay cho đơn hàng " + order.getCode())
+                    .detailMap(SystemLogPublisher.details(
+                            "orderId", order.getId(),
+                            "orderCode", order.getCode(),
+                            "appTransId", appTransId,
+                            "amount", amount,
+                            "method", "ZALOPAY"
+                    ))
+                    .build());
+        }
 
         return ZaloPayCreateResponse.builder()
                 .paymentId(savedPayment.getId())
@@ -509,12 +560,48 @@ public class PaymentService {
             markPaymentSuccessAndCancelOtherPending(payment, Instant.now());
             log.info("Đồng bộ ZaloPay Query: Thanh toán thành công cho appTransId={}, orderId={}",
                     payment.getTransactionCode(), payment.getOrderId());
+            if (systemLogPublisher != null) {
+                systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                        .module(SystemLogModule.PAYMENT)
+                        .action(SystemLogAction.PAYMENT_CONFIRM)
+                        .status(SystemLogStatus.SUCCESS)
+                        .resourceType("PAYMENT")
+                        .resourceId(payment.getId())
+                        .resourceCode(payment.getTransactionCode())
+                        .description("Đồng bộ ZaloPay xác nhận thanh toán thành công cho giao dịch " + payment.getTransactionCode())
+                        .detailMap(SystemLogPublisher.details(
+                                "appTransId", payment.getTransactionCode(),
+                                "orderId", payment.getOrderId(),
+                                "orderCode", orderCode,
+                                "amount", payment.getAmount(),
+                                "returnCode", returnCode
+                        ))
+                        .build());
+            }
         } else if (returnCode == 2 && !isProcessing) {
             // Giao dịch thất bại trên ZaloPay
             payment.setStatus(PaymentStatus.FAILED);
             paymentRepository.save(payment);
             log.info("Đồng bộ ZaloPay Query: Giao dịch thất bại cho appTransId={}, returnMessage={}",
                     payment.getTransactionCode(), returnMessage);
+            if (systemLogPublisher != null) {
+                systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                        .module(SystemLogModule.PAYMENT)
+                        .action(SystemLogAction.UPDATE_STATUS)
+                        .status(SystemLogStatus.FAILED)
+                        .resourceType("PAYMENT")
+                        .resourceId(payment.getId())
+                        .resourceCode(payment.getTransactionCode())
+                        .description("Đồng bộ ZaloPay ghi nhận giao dịch thất bại cho " + payment.getTransactionCode())
+                        .detailMap(SystemLogPublisher.details(
+                                "appTransId", payment.getTransactionCode(),
+                                "orderId", payment.getOrderId(),
+                                "orderCode", orderCode,
+                                "returnCode", returnCode,
+                                "returnMessage", returnMessage
+                        ))
+                        .build());
+            }
         }
 
         return ZaloPayStatusResponse.builder()

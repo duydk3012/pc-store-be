@@ -21,6 +21,8 @@ public interface WarrantyRequestRepository extends JpaRepository<WarrantyRequest
 
     List<WarrantyRequest> findByWarrantyIdIn(Collection<Long> warrantyIds);
 
+    List<WarrantyRequest> findByWarrantyIdInOrderByCreatedDateAsc(Collection<Long> warrantyIds);
+
     long countByWarrantyId(Long warrantyId);
 
     Optional<WarrantyRequest> findByRequestCode(String requestCode);

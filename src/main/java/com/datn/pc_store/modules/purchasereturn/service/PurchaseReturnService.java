@@ -283,6 +283,20 @@ public class PurchaseReturnService {
 
         PurchaseReturn saved = purchaseReturnRepository.saveAndFlush(pr);
         log.info("Đã cập nhật phiếu hoàn trả id: {}", id);
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.PURCHASE_RETURN)
+                    .action(SystemLogAction.UPDATE)
+                    .resourceType("PURCHASE_RETURN")
+                    .resourceId(saved.getId())
+                    .resourceCode(saved.getCode())
+                    .description("Cập nhật phiếu hoàn trả nhà cung cấp " + saved.getCode())
+                    .detailMap(SystemLogPublisher.details(
+                            "supplierId", saved.getSupplierId(),
+                            "totalAmount", saved.getTotalAmount()
+                    ))
+                    .build());
+        }
         return toEnrichedResponse(saved);
     }
 

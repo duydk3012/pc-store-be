@@ -378,6 +378,17 @@ public class GoodsReceiptService {
 
         GoodsReceipt saved = goodsReceiptRepository.saveAndFlush(receipt);
         log.info("Đã cập nhật phiếu nhập hàng nháp id: {}", id);
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.GOODS_RECEIPT)
+                    .action(SystemLogAction.UPDATE)
+                    .resourceType("GOODS_RECEIPT")
+                    .resourceId(saved.getId())
+                    .resourceCode(saved.getCode())
+                    .description("Cập nhật phiếu nhập kho nháp " + saved.getCode())
+                    .detailMap(SystemLogPublisher.details("purchaseOrderId", saved.getPurchaseOrderId()))
+                    .build());
+        }
         return goodsReceiptMapper.toResponse(saved);
     }
 

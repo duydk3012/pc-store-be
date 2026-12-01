@@ -11,6 +11,10 @@ import com.datn.pc_store.modules.suppliers.entity.Supplier;
 import com.datn.pc_store.modules.suppliers.enums.SupplierStatus;
 import com.datn.pc_store.modules.suppliers.mapper.SupplierMapper;
 import com.datn.pc_store.modules.suppliers.repository.SupplierRepository;
+import com.datn.pc_store.modules.systemlog.dto.SystemLogCreateCommand;
+import com.datn.pc_store.modules.systemlog.enums.SystemLogAction;
+import com.datn.pc_store.modules.systemlog.enums.SystemLogModule;
+import com.datn.pc_store.modules.systemlog.event.SystemLogPublisher;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -30,6 +34,7 @@ public class SupplierService {
 
     private final SupplierRepository supplierRepository;
     private final SupplierMapper supplierMapper;
+    private final SystemLogPublisher systemLogPublisher;
 
     @Transactional(readOnly = true)
     public PageResponse<SupplierResponse> getAllSuppliers(String keyword, SupplierStatus status, Pageable pageable) {
@@ -77,6 +82,17 @@ public class SupplierService {
 
         Supplier saved = supplierRepository.save(supplier);
         log.info("Tạo mới nhà cung cấp thành công với id: {}", saved.getId());
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.SUPPLIER)
+                    .action(SystemLogAction.CREATE)
+                    .resourceType("SUPPLIER")
+                    .resourceId(saved.getId())
+                    .resourceCode(saved.getCode())
+                    .description("Tạo nhà cung cấp mới " + saved.getName() + " (" + saved.getCode() + ")")
+                    .detailMap(SystemLogPublisher.details("code", saved.getCode(), "name", saved.getName()))
+                    .build());
+        }
         return supplierMapper.toResponse(saved);
     }
 
@@ -101,6 +117,17 @@ public class SupplierService {
 
         Supplier updated = supplierRepository.save(supplier);
         log.info("Cập nhật nhà cung cấp id: {} thành công", updated.getId());
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.SUPPLIER)
+                    .action(SystemLogAction.UPDATE)
+                    .resourceType("SUPPLIER")
+                    .resourceId(updated.getId())
+                    .resourceCode(updated.getCode())
+                    .description("Cập nhật thông tin nhà cung cấp " + updated.getName() + " (" + updated.getCode() + ")")
+                    .detailMap(SystemLogPublisher.details("code", updated.getCode(), "name", updated.getName()))
+                    .build());
+        }
         return supplierMapper.toResponse(updated);
     }
 
@@ -111,9 +138,24 @@ public class SupplierService {
         Supplier supplier = supplierRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Nhà cung cấp", "id", id));
 
+        SupplierStatus oldStatus = supplier.getStatus();
         supplier.setStatus(status);
         Supplier updated = supplierRepository.save(supplier);
         log.info("Chuyển trạng thái nhà cung cấp id: {} thành công", updated.getId());
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.SUPPLIER)
+                    .action(SystemLogAction.UPDATE_STATUS)
+                    .resourceType("SUPPLIER")
+                    .resourceId(updated.getId())
+                    .resourceCode(updated.getCode())
+                    .description("Chuyển trạng thái nhà cung cấp " + updated.getCode() + " từ " + oldStatus + " sang " + status)
+                    .detailMap(SystemLogPublisher.details(
+                            "oldStatus", oldStatus != null ? oldStatus.name() : null,
+                            "newStatus", status != null ? status.name() : null
+                    ))
+                    .build());
+        }
         return supplierMapper.toResponse(updated);
     }
 
@@ -124,8 +166,20 @@ public class SupplierService {
         Supplier supplier = supplierRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Nhà cung cấp", "id", id));
 
+        String supplierCode = supplier.getCode();
+        String supplierName = supplier.getName();
         // Soft delete bằng cách gọi delete (được kích hoạt thông qua @SQLDelete trên Entity)
         supplierRepository.delete(supplier);
         log.info("Đã xóa mềm nhà cung cấp id: {} thành công", id);
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.SUPPLIER)
+                    .action(SystemLogAction.DELETE)
+                    .resourceType("SUPPLIER")
+                    .resourceId(id)
+                    .resourceCode(supplierCode)
+                    .description("Xóa mềm nhà cung cấp " + supplierName + " (" + supplierCode + ")")
+                    .build());
+        }
     }
 }

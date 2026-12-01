@@ -12,6 +12,10 @@ import com.datn.pc_store.modules.brand.entity.Brand;
 import com.datn.pc_store.modules.brand.enums.BrandStatus;
 import com.datn.pc_store.modules.brand.mapper.BrandMapper;
 import com.datn.pc_store.modules.brand.repository.BrandRepository;
+import com.datn.pc_store.modules.systemlog.dto.SystemLogCreateCommand;
+import com.datn.pc_store.modules.systemlog.enums.SystemLogAction;
+import com.datn.pc_store.modules.systemlog.enums.SystemLogModule;
+import com.datn.pc_store.modules.systemlog.event.SystemLogPublisher;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -32,6 +36,7 @@ public class BrandService {
 
     private final BrandRepository brandRepository;
     private final BrandMapper brandMapper;
+    private final SystemLogPublisher systemLogPublisher;
 
     @Transactional(readOnly = true)
     public PageResponse<BrandResponse> getAllBrands(String keyword, BrandStatus status, Pageable pageable) {
@@ -104,6 +109,17 @@ public class BrandService {
 
         Brand saved = brandRepository.save(brand);
         log.info("Thêm mới thương hiệu thành công với id: {}, slug: {}", saved.getId(), saved.getSlug());
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.CATALOG)
+                    .action(SystemLogAction.CREATE)
+                    .resourceType("BRAND")
+                    .resourceId(saved.getId())
+                    .resourceCode(saved.getSlug())
+                    .description("Tạo thương hiệu mới " + saved.getName())
+                    .detailMap(SystemLogPublisher.details("name", saved.getName(), "slug", saved.getSlug()))
+                    .build());
+        }
         return brandMapper.toResponse(saved);
     }
 
@@ -135,6 +151,17 @@ public class BrandService {
 
         Brand updated = brandRepository.save(brand);
         log.info("Cập nhật thương hiệu id: {} thành công", updated.getId());
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.CATALOG)
+                    .action(SystemLogAction.UPDATE)
+                    .resourceType("BRAND")
+                    .resourceId(updated.getId())
+                    .resourceCode(updated.getSlug())
+                    .description("Cập nhật thương hiệu " + updated.getName())
+                    .detailMap(SystemLogPublisher.details("name", updated.getName(), "slug", updated.getSlug()))
+                    .build());
+        }
         return brandMapper.toResponse(updated);
     }
 
@@ -145,9 +172,24 @@ public class BrandService {
         Brand brand = brandRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Thương hiệu", "id", id));
 
+        BrandStatus oldStatus = brand.getStatus();
         brand.setStatus(status);
         Brand updated = brandRepository.save(brand);
         log.info("Cập nhật trạng thái thương hiệu id: {} thành công", updated.getId());
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.CATALOG)
+                    .action(SystemLogAction.UPDATE_STATUS)
+                    .resourceType("BRAND")
+                    .resourceId(updated.getId())
+                    .resourceCode(updated.getSlug())
+                    .description("Chuyển trạng thái thương hiệu " + updated.getName() + " từ " + oldStatus + " sang " + status)
+                    .detailMap(SystemLogPublisher.details(
+                            "oldStatus", oldStatus != null ? oldStatus.name() : null,
+                            "newStatus", status != null ? status.name() : null
+                    ))
+                    .build());
+        }
         return brandMapper.toResponse(updated);
     }
 
@@ -158,8 +200,20 @@ public class BrandService {
         Brand brand = brandRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Thương hiệu", "id", id));
 
+        String brandName = brand.getName();
+        String brandSlug = brand.getSlug();
         // Soft delete bằng cách gọi delete (được kích hoạt thông qua @SQLDelete trên Entity)
         brandRepository.delete(brand);
         log.info("Đã xóa mềm thương hiệu id: {} thành công", id);
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.CATALOG)
+                    .action(SystemLogAction.DELETE)
+                    .resourceType("BRAND")
+                    .resourceId(id)
+                    .resourceCode(brandSlug)
+                    .description("Xóa mềm thương hiệu " + brandName)
+                    .build());
+        }
     }
 }

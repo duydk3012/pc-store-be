@@ -65,7 +65,11 @@ public class SecurityConfig {
                         // Favorites belong to the signed-in customer and are private to that account.
                         .requestMatchers("/api/favorites", "/api/favorites/**").hasRole("CUSTOMER")
 
-                        .requestMatchers(HttpMethod.GET, "/api/categories/**", "/api/brands/**", "/api/products/**").permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/categories/**", "/api/brands/**", "/api/products/**", "/api/recommendations/**").permitAll()
+
+                        // Recommendation model diagnostics and manual index refresh for Admin and Manager
+                        .requestMatchers("/api/admin/recommendations", "/api/admin/recommendations/**")
+                        .hasAnyRole("ADMIN", "MANAGER")
 
                         // Warranty management for Admin, Manager, Tech, and Sales
                         .requestMatchers("/api/admin/warranties/**", "/api/admin/warranty-requests/**",
@@ -92,6 +96,15 @@ public class SecurityConfig {
                         .hasAnyRole("ADMIN", "MANAGER", "STAFF_WAREHOUSE")
                         .requestMatchers("/api/product-serials", "/api/product-serials/**")
                         .hasAnyRole("ADMIN", "MANAGER", "STAFF_WAREHOUSE", "STAFF_TECH", "STAFF_SALES")
+
+                        // Public warranty lookup by serial & customer personal warranties.
+                        .requestMatchers(HttpMethod.GET,
+                                "/api/warranties/lookup",
+                                "/api/warranties/lookup/**",
+                                "/api/warranties/by-serial/**")
+                        .permitAll()
+                        .requestMatchers(HttpMethod.GET, "/api/warranties/my")
+                        .hasRole("CUSTOMER")
 
                         // Warranty lookup and intake.
                         .requestMatchers("/api/warranties", "/api/warranties/**",

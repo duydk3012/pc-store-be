@@ -113,8 +113,23 @@ public class PurchaseOrderService {
         order.setTotalAmount(total);
         order.getItems().clear();
         attachItems(order, items);
+        PurchaseOrder saved = purchaseOrderRepository.saveAndFlush(order);
         log.info("Đã cập nhật đơn nhập hàng id: {}", id);
-        return purchaseOrderMapper.toResponse(purchaseOrderRepository.saveAndFlush(order));
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.PURCHASE_ORDER)
+                    .action(SystemLogAction.UPDATE)
+                    .resourceType("PURCHASE_ORDER")
+                    .resourceId(saved.getId())
+                    .resourceCode(saved.getCode())
+                    .description("Cập nhật đơn đặt hàng mua " + saved.getCode())
+                    .detailMap(SystemLogPublisher.details(
+                            "supplierId", saved.getSupplierId(),
+                            "totalAmount", saved.getTotalAmount()
+                    ))
+                    .build());
+        }
+        return purchaseOrderMapper.toResponse(saved);
     }
 
     @Transactional

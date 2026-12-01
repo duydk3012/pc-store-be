@@ -14,6 +14,10 @@ import com.datn.pc_store.modules.delivery.enums.DeliveryStatus;
 import com.datn.pc_store.modules.delivery.handler.DeliveryResourceHandler;
 import com.datn.pc_store.modules.delivery.handler.DeliveryResourceHandlerFactory;
 import com.datn.pc_store.modules.delivery.repository.DeliveryRepository;
+import com.datn.pc_store.modules.systemlog.dto.SystemLogCreateCommand;
+import com.datn.pc_store.modules.systemlog.enums.SystemLogAction;
+import com.datn.pc_store.modules.systemlog.enums.SystemLogModule;
+import com.datn.pc_store.modules.systemlog.event.SystemLogPublisher;
 import jakarta.persistence.criteria.Predicate;
 import jakarta.persistence.criteria.Root;
 import jakarta.persistence.criteria.Subquery;
@@ -41,6 +45,7 @@ public class DeliveryService {
 
     private final DeliveryRepository deliveryRepository;
     private final DeliveryResourceHandlerFactory handlerFactory;
+    private final SystemLogPublisher systemLogPublisher;
 
     @Transactional
     public DeliveryResponse create(DeliveryCreateRequest request, Long currentUserId) {
@@ -63,7 +68,27 @@ public class DeliveryService {
                 .build();
         delivery.setCreatedBy(currentUserId);
         delivery.setLastModifiedBy(currentUserId);
-        return toResponse(deliveryRepository.saveAndFlush(delivery));
+        Delivery saved = deliveryRepository.saveAndFlush(delivery);
+        String resourceCode = handler.getResourceCode(resourceId);
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.DELIVERY)
+                    .action(SystemLogAction.CREATE)
+                    .resourceType("DELIVERY")
+                    .resourceId(saved.getId())
+                    .resourceCode(saved.getTrackingCode() != null ? saved.getTrackingCode() : resourceCode)
+                    .description("Lập vận đơn cho " + resourceType + " " + (resourceCode != null ? resourceCode : ("#" + resourceId)))
+                    .detailMap(SystemLogPublisher.details(
+                            "resourceType", resourceType.name(),
+                            "resourceId", resourceId,
+                            "resourceCode", resourceCode,
+                            "carrierName", saved.getCarrierName(),
+                            "trackingCode", saved.getTrackingCode(),
+                            "shippingFee", saved.getShippingFee()
+                    ))
+                    .build());
+        }
+        return toResponse(saved, resourceCode);
     }
 
     @Transactional(readOnly = true)
@@ -158,7 +183,23 @@ public class DeliveryService {
         if (request.getCarrierName() != null) delivery.setCarrierName(clean(request.getCarrierName()));
         if (request.getShippingFee() != null) delivery.setShippingFee(request.getShippingFee());
         delivery.setLastModifiedBy(currentUserId);
-        return toResponse(deliveryRepository.saveAndFlush(delivery));
+        Delivery saved = deliveryRepository.saveAndFlush(delivery);
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.DELIVERY)
+                    .action(SystemLogAction.UPDATE)
+                    .resourceType("DELIVERY")
+                    .resourceId(saved.getId())
+                    .resourceCode(saved.getTrackingCode())
+                    .description("Cập nhật thông tin vận đơn #" + saved.getId())
+                    .detailMap(SystemLogPublisher.details(
+                            "carrierName", saved.getCarrierName(),
+                            "trackingCode", saved.getTrackingCode(),
+                            "shippingFee", saved.getShippingFee()
+                    ))
+                    .build());
+        }
+        return toResponse(saved);
     }
 
     @Transactional
@@ -174,7 +215,24 @@ public class DeliveryService {
         if (isTerminal(target)) {
             handlerFactory.get(delivery.getResourceType()).onTerminalStatus(delivery.getResourceId(), target);
         }
-        return toResponse(deliveryRepository.saveAndFlush(delivery));
+        Delivery saved = deliveryRepository.saveAndFlush(delivery);
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.DELIVERY)
+                    .action(SystemLogAction.UPDATE_STATUS)
+                    .resourceType("DELIVERY")
+                    .resourceId(saved.getId())
+                    .resourceCode(saved.getTrackingCode())
+                    .description("Chuyển trạng thái vận đơn #" + saved.getId() + " từ " + current + " sang " + target)
+                    .detailMap(SystemLogPublisher.details(
+                            "oldStatus", current.name(),
+                            "newStatus", target.name(),
+                            "resourceType", saved.getResourceType() != null ? saved.getResourceType().name() : null,
+                            "resourceId", saved.getResourceId()
+                    ))
+                    .build());
+        }
+        return toResponse(saved);
     }
 
     @Transactional(readOnly = true)

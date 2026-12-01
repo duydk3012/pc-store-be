@@ -7,9 +7,7 @@ import com.datn.pc_store.modules.systemlog.enums.SystemLogStatus;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
-import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.context.ApplicationEventPublisher;
-import org.springframework.context.annotation.Role;
 import org.springframework.stereotype.Component;
 
 import java.util.LinkedHashMap;
@@ -22,7 +20,6 @@ import java.util.Set;
  */
 @Slf4j
 @Component
-@Role(BeanDefinition.ROLE_INFRASTRUCTURE)
 @RequiredArgsConstructor
 public class SystemLogPublisher {
 
@@ -60,6 +57,21 @@ public class SystemLogPublisher {
         } catch (Exception ex) {
             log.error("Không thể phát sự kiện ghi nhật ký hệ thống: {}", ex.getMessage(), ex);
         }
+    }
+
+    public static Map<String, Object> details(Object... keyValues) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        if (keyValues == null) {
+            return map;
+        }
+        for (int i = 0; i + 1 < keyValues.length; i += 2) {
+            Object k = keyValues[i];
+            Object v = keyValues[i + 1];
+            if (k != null && v != null) {
+                map.put(String.valueOf(k), v);
+            }
+        }
+        return map;
     }
 
     public static void enrichContextAndMaskSensitiveData(SystemLogCreateCommand command) {
