@@ -8,7 +8,7 @@ Sau khi cấu hình kết nối MySQL và JWT trong `.env`, chạy:
 .\gradlew.bat bootRun
 ```
 
-Flyway tự tạo bảng và nạp **400 bản ghi cho 32 bảng** qua migration
+Flyway tự tạo **34 bảng** (`V1__init_schema.sql`) và nạp **438 bản ghi mẫu trên 33 bảng** qua migration
 `V2__seed_demo_data.sql`. Chỉ nạp một lần; khởi động lại không chèn trùng.
 Migration đã gộp dành cho database mới; xem `docs/DATABASE_MIGRATIONS.md` về database đã có lịch sử Flyway.
 
