@@ -13,6 +13,10 @@ import com.datn.pc_store.modules.category.entity.Category;
 import com.datn.pc_store.modules.category.enums.CategoryStatus;
 import com.datn.pc_store.modules.category.mapper.CategoryMapper;
 import com.datn.pc_store.modules.category.repository.CategoryRepository;
+import com.datn.pc_store.modules.systemlog.dto.SystemLogCreateCommand;
+import com.datn.pc_store.modules.systemlog.enums.SystemLogAction;
+import com.datn.pc_store.modules.systemlog.enums.SystemLogModule;
+import com.datn.pc_store.modules.systemlog.event.SystemLogPublisher;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -37,6 +41,7 @@ public class CategoryService {
 
     private final CategoryRepository categoryRepository;
     private final CategoryMapper categoryMapper;
+    private final SystemLogPublisher systemLogPublisher;
 
     @Transactional(readOnly = true)
     public PageResponse<CategoryResponse> getAllCategories(
@@ -146,6 +151,17 @@ public class CategoryService {
 
         Category saved = categoryRepository.save(category);
         log.info("Thêm mới danh mục thành công với id: {}, slug: {}", saved.getId(), saved.getSlug());
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.CATALOG)
+                    .action(SystemLogAction.CREATE)
+                    .resourceType("CATEGORY")
+                    .resourceId(saved.getId())
+                    .resourceCode(saved.getSlug())
+                    .description("Tạo danh mục mới " + saved.getName())
+                    .detailMap(SystemLogPublisher.details("name", saved.getName(), "slug", saved.getSlug()))
+                    .build());
+        }
         return categoryMapper.toResponse(saved);
     }
 
@@ -195,6 +211,17 @@ public class CategoryService {
 
         Category updated = categoryRepository.save(category);
         log.info("Cập nhật danh mục id: {} thành công", updated.getId());
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.CATALOG)
+                    .action(SystemLogAction.UPDATE)
+                    .resourceType("CATEGORY")
+                    .resourceId(updated.getId())
+                    .resourceCode(updated.getSlug())
+                    .description("Cập nhật thông tin danh mục " + updated.getName())
+                    .detailMap(SystemLogPublisher.details("name", updated.getName(), "slug", updated.getSlug()))
+                    .build());
+        }
         return categoryMapper.toResponse(updated);
     }
 
@@ -205,9 +232,24 @@ public class CategoryService {
         Category category = categoryRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Danh mục", "id", id));
 
+        CategoryStatus oldStatus = category.getStatus();
         category.setStatus(status);
         Category updated = categoryRepository.save(category);
         log.info("Cập nhật trạng thái danh mục id: {} thành công", updated.getId());
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.CATALOG)
+                    .action(SystemLogAction.UPDATE_STATUS)
+                    .resourceType("CATEGORY")
+                    .resourceId(updated.getId())
+                    .resourceCode(updated.getSlug())
+                    .description("Chuyển trạng thái danh mục " + updated.getName() + " từ " + oldStatus + " sang " + status)
+                    .detailMap(SystemLogPublisher.details(
+                            "oldStatus", oldStatus != null ? oldStatus.name() : null,
+                            "newStatus", status != null ? status.name() : null
+                    ))
+                    .build());
+        }
         return categoryMapper.toResponse(updated);
     }
 
@@ -223,9 +265,21 @@ public class CategoryService {
             throw new BadRequestException("Không thể xóa danh mục đang có danh mục con. Vui lòng di chuyển hoặc xóa các danh mục con trước.");
         }
 
+        String categoryName = category.getName();
+        String categorySlug = category.getSlug();
         // Soft delete bằng cách gọi delete (được kích hoạt thông qua @SQLDelete trên Entity)
         categoryRepository.delete(category);
         log.info("Đã xóa mềm danh mục id: {} thành công", id);
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.CATALOG)
+                    .action(SystemLogAction.DELETE)
+                    .resourceType("CATEGORY")
+                    .resourceId(id)
+                    .resourceCode(categorySlug)
+                    .description("Xóa mềm danh mục " + categoryName)
+                    .build());
+        }
     }
 
     private boolean isDescendant(Category potentialParent, Long targetId) {

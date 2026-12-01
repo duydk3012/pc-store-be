@@ -21,6 +21,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.*;
 import org.springframework.data.jpa.domain.Specification;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -320,5 +321,36 @@ class SystemLogServiceTest {
         PageResponse<SystemLogResponse> auditTrail = systemLogService.getLogsByResource("ORDER", 22001L, pageable);
         assertEquals(1, auditTrail.getTotalElements());
         assertEquals(22001L, auditTrail.getContent().get(0).getResourceId());
+    }
+
+    @Test
+    @DisplayName("Fallback FK: Khi userId gặp DataIntegrityViolationException thì tự đặt userId=null và vẫn lưu log")
+    void testSaveLog_ForeignKeyViolationFallsBackToNullUserId() {
+        when(systemLogRepository.save(any(SystemLog.class))).thenAnswer(inv -> {
+            SystemLog entity = inv.getArgument(0);
+            if (entity.getUserId() != null) {
+                throw new DataIntegrityViolationException("Cannot add or update a child row: fk_syslog_user");
+            }
+            entity.setId(20001L);
+            return entity;
+        });
+
+        SystemLogCreateCommand cmd = SystemLogCreateCommand.builder()
+                .userId(99999L)
+                .username("new_user")
+                .userRole(RoleType.CUSTOMER)
+                .module(SystemLogModule.AUTH)
+                .action(SystemLogAction.CREATE)
+                .description("Đăng ký tài khoản mới")
+                .build();
+
+        SystemLogResponse response = systemLogService.saveLog(cmd);
+
+        assertNotNull(response);
+        assertEquals(20001L, response.getId());
+        assertNull(response.getUserId());
+        assertEquals("new_user", response.getUsername());
+        assertEquals(RoleType.CUSTOMER, response.getUserRole());
+        verify(systemLogRepository, times(2)).save(any(SystemLog.class));
     }
 }

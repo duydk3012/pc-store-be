@@ -11,10 +11,12 @@ import org.aopalliance.intercept.MethodInvocation;
 import org.springframework.aop.Pointcut;
 import org.springframework.aop.support.AbstractPointcutAdvisor;
 import org.springframework.aop.support.annotation.AnnotationMatchingPointcut;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.config.BeanDefinition;
 import org.springframework.context.annotation.Role;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.AnnotationUtils;
+import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Component;
 
 import java.lang.reflect.Method;
@@ -30,7 +32,7 @@ import java.lang.reflect.Method;
 public class SystemLogAspect extends AbstractPointcutAdvisor implements MethodInterceptor {
 
     private final Pointcut pointcut = new AnnotationMatchingPointcut(null, LogActivity.class, true);
-    private final SystemLogPublisher systemLogPublisher;
+    private final ObjectProvider<SystemLogPublisher> systemLogPublisherProvider;
 
     @Override
     public int getOrder() {
@@ -55,8 +57,11 @@ public class SystemLogAspect extends AbstractPointcutAdvisor implements MethodIn
             Method method = invocation.getMethod();
             LogActivity logActivity = AnnotationUtils.findAnnotation(method, LogActivity.class);
             if (logActivity != null) {
-                Long resourceId = extractLongProperty(result, "getId", "id");
-                String resourceCode = extractStringProperty(result, "getCode", "code", "getRequestCode", "requestCode", "getUsername", "username");
+                Object targetResult = (result instanceof ResponseEntity<?> responseEntity)
+                        ? responseEntity.getBody()
+                        : result;
+                Long resourceId = extractLongProperty(targetResult, "getId", "id");
+                String resourceCode = extractStringProperty(targetResult, "getCode", "code", "getRequestCode", "requestCode", "getUsername", "username");
 
                 Object[] args = invocation.getArguments();
                 if (resourceId == null && args != null) {
@@ -90,15 +95,18 @@ public class SystemLogAspect extends AbstractPointcutAdvisor implements MethodIn
                     desc = desc + " (" + resourceCode + ")";
                 }
 
-                systemLogPublisher.publish(SystemLogCreateCommand.builder()
-                        .module(logActivity.module())
-                        .action(logActivity.action())
-                        .status(SystemLogStatus.SUCCESS)
-                        .resourceType(logActivity.resourceType().isBlank() ? null : logActivity.resourceType())
-                        .resourceId(resourceId)
-                        .resourceCode(resourceCode)
-                        .description(desc)
-                        .build());
+                SystemLogPublisher publisher = systemLogPublisherProvider.getIfAvailable();
+                if (publisher != null) {
+                    publisher.publish(SystemLogCreateCommand.builder()
+                            .module(logActivity.module())
+                            .action(logActivity.action())
+                            .status(SystemLogStatus.SUCCESS)
+                            .resourceType(logActivity.resourceType().isBlank() ? null : logActivity.resourceType())
+                            .resourceId(resourceId)
+                            .resourceCode(resourceCode)
+                            .description(desc)
+                            .build());
+                }
             }
         } catch (Exception ex) {
             log.warn("Không thể ghi nhận log tự động từ @LogActivity: {}", ex.getMessage());

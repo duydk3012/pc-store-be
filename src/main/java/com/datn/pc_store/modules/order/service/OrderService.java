@@ -677,6 +677,17 @@ public class OrderService {
         order.setStatus(OrderStatus.DELIVERING);
         orderRepository.save(order);
         log.info("Đơn hàng id={} đã bàn giao ĐVVC, chuyển trạng thái serial sang DELIVERING", orderId);
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.ORDER)
+                    .action(SystemLogAction.UPDATE_STATUS)
+                    .resourceType("ORDER")
+                    .resourceId(order.getId())
+                    .resourceCode(order.getCode())
+                    .description("Bàn giao đơn hàng " + order.getCode() + " cho đơn vị vận chuyển")
+                    .detailMap(SystemLogPublisher.details("newStatus", OrderStatus.DELIVERING.name()))
+                    .build());
+        }
 
         return mapOrderWithSerials(order);
     }

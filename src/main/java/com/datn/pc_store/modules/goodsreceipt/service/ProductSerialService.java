@@ -11,6 +11,10 @@ import com.datn.pc_store.modules.goodsreceipt.mapper.GoodsReceiptMapper;
 import com.datn.pc_store.modules.goodsreceipt.repository.ProductSerialRepository;
 import com.datn.pc_store.modules.product.repository.ProductRepository;
 import com.datn.pc_store.modules.suppliers.repository.SupplierRepository;
+import com.datn.pc_store.modules.systemlog.dto.SystemLogCreateCommand;
+import com.datn.pc_store.modules.systemlog.enums.SystemLogAction;
+import com.datn.pc_store.modules.systemlog.enums.SystemLogModule;
+import com.datn.pc_store.modules.systemlog.event.SystemLogPublisher;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
@@ -31,6 +35,7 @@ public class ProductSerialService {
     private final GoodsReceiptMapper goodsReceiptMapper;
     private final ProductRepository productRepository;
     private final SupplierRepository supplierRepository;
+    private final SystemLogPublisher systemLogPublisher;
 
     @Transactional(readOnly = true)
     public ProductSerialResponse getBySerialNumber(String serialNumber) {
@@ -91,9 +96,24 @@ public class ProductSerialService {
     public ProductSerialResponse updateStatus(Long id, ProductSerialStatus newStatus) {
         ProductSerial ps = productSerialRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Serial sản phẩm", "id", id));
+        ProductSerialStatus oldStatus = ps.getStatus();
         validateManualStatusChange(ps, newStatus);
         ps.setStatus(newStatus);
         ProductSerial saved = productSerialRepository.save(ps);
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.PRODUCT_SERIAL)
+                    .action(SystemLogAction.UPDATE_STATUS)
+                    .resourceType("PRODUCT_SERIAL")
+                    .resourceId(saved.getId())
+                    .resourceCode(saved.getSerialNumber())
+                    .description("Cập nhật trạng thái serial " + saved.getSerialNumber() + " từ " + oldStatus + " sang " + newStatus)
+                    .detailMap(SystemLogPublisher.details(
+                            "oldStatus", oldStatus != null ? oldStatus.name() : null,
+                            "newStatus", newStatus != null ? newStatus.name() : null
+                    ))
+                    .build());
+        }
         return goodsReceiptMapper.toSerialResponse(saved);
     }
 
@@ -115,6 +135,19 @@ public class ProductSerialService {
             ps.setStatus(newStatus);
         }
         List<ProductSerial> saved = productSerialRepository.saveAll(serials);
+        if (systemLogPublisher != null && !saved.isEmpty()) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.PRODUCT_SERIAL)
+                    .action(SystemLogAction.UPDATE_STATUS)
+                    .resourceType("PRODUCT_SERIAL")
+                    .description("Cập nhật hàng loạt trạng thái " + saved.size() + " serial sang " + newStatus)
+                    .detailMap(SystemLogPublisher.details(
+                            "count", saved.size(),
+                            "newStatus", newStatus != null ? newStatus.name() : null,
+                            "serialNumbers", saved.stream().map(ProductSerial::getSerialNumber).toList()
+                    ))
+                    .build());
+        }
         return saved.stream().map(goodsReceiptMapper::toSerialResponse).toList();
     }
 

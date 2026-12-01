@@ -4,6 +4,8 @@ import com.datn.pc_store.common.dto.PageResponse;
 import com.datn.pc_store.common.exception.BadRequestException;
 import com.datn.pc_store.common.exception.ResourceNotFoundException;
 import com.datn.pc_store.modules.brand.repository.BrandRepository;
+import com.datn.pc_store.modules.category.entity.Category;
+import com.datn.pc_store.modules.category.repository.CategoryRepository;
 import com.datn.pc_store.modules.goodsreceipt.entity.ProductSerial;
 import com.datn.pc_store.modules.goodsreceipt.enums.ProductSerialStatus;
 import com.datn.pc_store.modules.goodsreceipt.repository.ProductSerialRepository;
@@ -13,6 +15,8 @@ import com.datn.pc_store.modules.order.repository.OrderItemRepository;
 import com.datn.pc_store.modules.order.repository.OrderItemSerialRepository;
 import com.datn.pc_store.modules.order.repository.OrderRepository;
 import com.datn.pc_store.modules.product.entity.Product;
+import com.datn.pc_store.modules.product.entity.ProductCategory;
+import com.datn.pc_store.modules.product.repository.ProductCategoryRepository;
 import com.datn.pc_store.modules.product.repository.ProductRepository;
 import com.datn.pc_store.modules.systemlog.dto.SystemLogCreateCommand;
 import com.datn.pc_store.modules.systemlog.enums.SystemLogAction;
@@ -53,6 +57,8 @@ public class AdminWarrantyService {
     private final ProductSerialRepository productSerials;
     private final ProductRepository products;
     private final BrandRepository brands;
+    private final ProductCategoryRepository productCategories;
+    private final CategoryRepository categories;
     private final UserRepository users;
     private final WarrantyRequestService warrantyRequestService;
     private final SystemLogPublisher systemLogPublisher;
@@ -123,11 +129,10 @@ public class AdminWarrantyService {
     }
 
     public AdminWarrantyResponse getWarrantyBySerial(String serialNumber) {
-        List<Warranty> list = warranties.findBySerialNumber(serialNumber.trim());
-        if (list.isEmpty()) {
-            throw new ResourceNotFoundException("Bảo hành cho serial", "serialNumber", serialNumber);
-        }
-        return buildWarrantyResponse(list.get(0), Instant.now());
+        Instant now = Instant.now();
+        List<Warranty> list = resolveWarrantiesBySerial(serialNumber);
+        Warranty primary = selectPrimaryWarranty(list, now);
+        return buildWarrantyResponse(primary, now);
     }
 
     @Transactional
@@ -237,16 +242,6 @@ public class AdminWarrantyService {
     public AdminWarrantyRequestResponse createRequest(WarrantyRequestCreateRequest input) {
         WarrantyRequestResponse res = warrantyRequestService.create(input);
         WarrantyRequest created = requests.findById(res.id()).orElseThrow();
-        if (systemLogPublisher != null) {
-            systemLogPublisher.publish(SystemLogCreateCommand.builder()
-                    .module(SystemLogModule.WARRANTY)
-                    .action(SystemLogAction.CREATE)
-                    .resourceType("WARRANTY_REQUEST")
-                    .resourceId(created.getId())
-                    .resourceCode(created.getRequestCode())
-                    .description("Tiếp nhận phiếu yêu cầu bảo hành " + created.getRequestCode())
-                    .build());
-        }
         return buildRequestResponse(created);
     }
 
@@ -406,6 +401,24 @@ public class AdminWarrantyService {
         req.setTotalCost(grandTotal);
         requests.save(req);
 
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.WARRANTY)
+                    .action(SystemLogAction.UPDATE)
+                    .resourceType("WARRANTY_REQUEST")
+                    .resourceId(req.getId())
+                    .resourceCode(req.getRequestCode())
+                    .description("Thêm linh kiện/dịch vụ cho phiếu bảo hành " + req.getRequestCode())
+                    .detailMap(SystemLogPublisher.details(
+                            "partId", part.getId(),
+                            "type", partType.name(),
+                            "productId", productId,
+                            "quantity", qty,
+                            "unitCost", finalUnitCost
+                    ))
+                    .build());
+        }
+
         return buildRequestResponse(req);
     }
 
@@ -526,6 +539,21 @@ public class AdminWarrantyService {
             parts.save(part);
         }
 
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.WARRANTY)
+                    .action(SystemLogAction.ASSIGN_SERIAL)
+                    .resourceType("WARRANTY_REQUEST")
+                    .resourceId(warrantyReq.getId())
+                    .resourceCode(warrantyReq.getRequestCode())
+                    .description("Tháo serial linh kiện khỏi phiếu bảo hành " + warrantyReq.getRequestCode())
+                    .detailMap(SystemLogPublisher.details(
+                            "partId", partId,
+                            "productSerialId", productSerialId
+                    ))
+                    .build());
+        }
+
         return buildRequestResponse(warrantyReq);
     }
 
@@ -576,8 +604,27 @@ public class AdminWarrantyService {
     public AdminSparePartResponse updateSparePartStatus(Long partId, WarrantyPartStatus status) {
         WarrantyPart part = parts.findById(partId)
                 .orElseThrow(() -> new ResourceNotFoundException("Linh kiện bảo hành", "id", partId));
+        WarrantyPartStatus oldStatus = part.getStatus();
         part.setStatus(status);
         WarrantyPart saved = parts.save(part);
+        if (systemLogPublisher != null) {
+            WarrantyRequest req = saved.getWarrantyRequestId() != null
+                    ? requests.findById(saved.getWarrantyRequestId()).orElse(null)
+                    : null;
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.WARRANTY)
+                    .action(SystemLogAction.UPDATE_STATUS)
+                    .resourceType("WARRANTY_REQUEST")
+                    .resourceId(req != null ? req.getId() : saved.getWarrantyRequestId())
+                    .resourceCode(req != null ? req.getRequestCode() : null)
+                    .description("Cập nhật trạng thái linh kiện bảo hành #" + saved.getId() + " từ " + oldStatus + " sang " + status)
+                    .detailMap(SystemLogPublisher.details(
+                            "partId", saved.getId(),
+                            "oldStatus", oldStatus != null ? oldStatus.name() : null,
+                            "newStatus", status != null ? status.name() : null
+                    ))
+                    .build());
+        }
         return buildSparePartResponse(saved);
     }
 
@@ -585,13 +632,26 @@ public class AdminWarrantyService {
 
     public WarrantyHistoryResponse getWarrantyHistoryBySerial(String serialNumber) {
         String cleanSerial = serialNumber.trim();
-        List<Warranty> ws = warranties.findBySerialNumber(cleanSerial);
-        if (ws.isEmpty()) {
-            throw new ResourceNotFoundException("Lịch sử bảo hành", "serialNumber", cleanSerial);
+        Instant now = Instant.now();
+        List<Warranty> ws = resolveWarrantiesBySerial(cleanSerial);
+        Warranty w = selectPrimaryWarranty(ws, now);
+        AdminWarrantyResponse wRes = buildWarrantyResponse(w, now);
+
+        List<Long> warrantyIds = ws.stream().map(Warranty::getId).toList();
+        List<WarrantyRequest> reqs = warrantyIds.isEmpty()
+                ? requests.findBySerialNumber(cleanSerial)
+                : requests.findByWarrantyIdInOrderByCreatedDateAsc(warrantyIds);
+
+        Instant purchaseDate = w.getStartDate();
+        if (w.getOrderItemSerialId() != null) {
+            Optional<OrderItemSerial> oisOpt = orderItemSerials.findById(w.getOrderItemSerialId());
+            if (oisOpt.isPresent() && oisOpt.get().getOrderItemId() != null) {
+                Optional<OrderItem> oiOpt = orderItems.findById(oisOpt.get().getOrderItemId());
+                if (oiOpt.isPresent() && oiOpt.get().getOrder() != null && oiOpt.get().getOrder().getCreatedDate() != null) {
+                    purchaseDate = oiOpt.get().getOrder().getCreatedDate();
+                }
+            }
         }
-        Warranty w = ws.get(0);
-        AdminWarrantyResponse wRes = buildWarrantyResponse(w, Instant.now());
-        List<WarrantyRequest> reqs = requests.findBySerialNumber(cleanSerial);
 
         List<WarrantyHistoryResponse.TimelineEvent> timeline = new ArrayList<>();
 
@@ -692,7 +752,7 @@ public class AdminWarrantyService {
                 wRes.customerName(),
                 wRes.customerPhone(),
                 wRes.orderCode(),
-                w.getStartDate(),
+                purchaseDate,
                 w.getStartDate(),
                 w.getEndDate(),
                 wRes.policyName(),
@@ -703,6 +763,47 @@ public class AdminWarrantyService {
     }
 
     // ==================== HELPER BUILDERS ====================
+
+    private List<Warranty> resolveWarrantiesBySerial(String serialNumber) {
+        String cleanSerial = serialNumber != null ? serialNumber.trim() : "";
+        List<Warranty> list = warranties.findBySerialNumber(cleanSerial);
+        if (!list.isEmpty()) {
+            Long targetOisId = list.get(0).getOrderItemSerialId();
+            return list.stream()
+                    .filter(w -> Objects.equals(w.getOrderItemSerialId(), targetOisId))
+                    .toList();
+        }
+        List<WarrantyPartSerial> replacementLinks = partSerials.findByReplacementSerialNumber(
+                cleanSerial, WarrantyPartStatus.INSTALLED);
+        if (!replacementLinks.isEmpty()) {
+            WarrantyPartSerial wps = replacementLinks.get(0);
+            WarrantyPart part = parts.findById(wps.getWarrantyPartId()).orElse(null);
+            if (part != null) {
+                WarrantyRequest req = requests.findById(part.getWarrantyRequestId()).orElse(null);
+                if (req != null) {
+                    Warranty origin = warranties.findById(req.getWarrantyId()).orElse(null);
+                    if (origin != null) {
+                        List<Warranty> byOis = origin.getOrderItemSerialId() != null
+                                ? warranties.findByOrderItemSerialId(origin.getOrderItemSerialId())
+                                : List.of(origin);
+                        return byOis.isEmpty() ? List.of(origin) : byOis;
+                    }
+                }
+            }
+        }
+        throw new ResourceNotFoundException("Bảo hành cho serial", "serialNumber", serialNumber);
+    }
+
+    private Warranty selectPrimaryWarranty(List<Warranty> list, Instant now) {
+        return list.stream()
+                .sorted(Comparator
+                        .comparing((Warranty w) -> w.isStatus() && w.getEndDate() != null && now.isBefore(w.getEndDate())).reversed()
+                        .thenComparing(Warranty::isStatus, Comparator.reverseOrder())
+                        .thenComparing(Warranty::getEndDate, Comparator.nullsLast(Comparator.reverseOrder()))
+                        .thenComparing(Warranty::getId, Comparator.reverseOrder()))
+                .findFirst()
+                .orElseThrow();
+    }
 
     private String getPartTypeName(WarrantyPartType type) {
         if (type == null) return "Bảo hành";
@@ -753,6 +854,15 @@ public class AdminWarrantyService {
                                 if (p.getBrandId() != null) {
                                     brandName = brands.findById(p.getBrandId()).map(b -> b.getName()).orElse("");
                                 }
+                                List<ProductCategory> catLinks = productCategories.findByProductIdIn(List.of(productId));
+                                if (!catLinks.isEmpty()) {
+                                    Long catId = catLinks.stream()
+                                            .filter(ProductCategory::isPrimary)
+                                            .map(ProductCategory::getCategoryId)
+                                            .findFirst()
+                                            .orElse(catLinks.get(0).getCategoryId());
+                                    categoryName = categories.findById(catId).map(Category::getName).orElse("");
+                                }
                             }
                         }
                         if (oi.getOrder() != null) {
@@ -785,13 +895,13 @@ public class AdminWarrantyService {
             }
         }
 
-        long remainingDays = 0;
-        if (w.getEndDate() != null && w.getEndDate().isAfter(now)) {
-            remainingDays = Duration.between(now, w.getEndDate()).toDays();
-        }
+        boolean isActive = w.isStatus() && w.getEndDate() != null && now.isBefore(w.getEndDate());
+        long remainingDays = isActive ? Duration.between(now, w.getEndDate()).toDays() : 0L;
 
         String statusStr;
-        if (!w.isStatus() || now.isAfter(w.getEndDate())) {
+        if (!w.isStatus()) {
+            statusStr = "VOIDED";
+        } else if (w.getEndDate() == null || !now.isBefore(w.getEndDate())) {
             statusStr = "EXPIRED";
         } else if (w.getEndDate().isBefore(now.plus(30, ChronoUnit.DAYS))) {
             statusStr = "EXPIRING_SOON";
@@ -822,7 +932,7 @@ public class AdminWarrantyService {
                 durationDays,
                 w.getStartDate(),
                 w.getEndDate(),
-                w.isStatus() && now.isBefore(w.getEndDate()),
+                isActive,
                 statusStr,
                 remainingDays,
                 w.getNote(),

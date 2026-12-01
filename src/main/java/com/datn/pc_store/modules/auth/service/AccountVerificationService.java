@@ -4,10 +4,15 @@ import com.datn.pc_store.modules.auth.enums.AccountChallengePurpose;
 
 import com.datn.pc_store.modules.auth.entity.AccountChallenge;
 import com.datn.pc_store.modules.auth.repository.AccountChallengeRepository;
+import com.datn.pc_store.modules.systemlog.dto.SystemLogCreateCommand;
+import com.datn.pc_store.modules.systemlog.enums.SystemLogAction;
+import com.datn.pc_store.modules.systemlog.enums.SystemLogModule;
+import com.datn.pc_store.modules.systemlog.enums.SystemLogStatus;
+import com.datn.pc_store.modules.systemlog.event.SystemLogPublisher;
 import com.datn.pc_store.modules.user.entity.User;
 import com.datn.pc_store.modules.user.enums.UserStatus;
 import com.datn.pc_store.modules.user.repository.UserRepository;
-import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -18,7 +23,6 @@ import java.time.Instant;
 import java.util.Optional;
 
 @Service
-@RequiredArgsConstructor
 public class AccountVerificationService {
     private static final SecureRandom RANDOM = new SecureRandom();
     private final UserRepository users;
@@ -26,6 +30,34 @@ public class AccountVerificationService {
     private final PasswordEncoder encoder;
     private final ChallengeDeliveryService delivery;
     private final RefreshTokenService refreshTokens;
+    private final SystemLogPublisher systemLogPublisher;
+
+    public AccountVerificationService(
+            UserRepository users,
+            AccountChallengeRepository challenges,
+            PasswordEncoder encoder,
+            ChallengeDeliveryService delivery,
+            RefreshTokenService refreshTokens
+    ) {
+        this(users, challenges, encoder, delivery, refreshTokens, null);
+    }
+
+    @Autowired
+    public AccountVerificationService(
+            UserRepository users,
+            AccountChallengeRepository challenges,
+            PasswordEncoder encoder,
+            ChallengeDeliveryService delivery,
+            RefreshTokenService refreshTokens,
+            SystemLogPublisher systemLogPublisher
+    ) {
+        this.users = users;
+        this.challenges = challenges;
+        this.encoder = encoder;
+        this.delivery = delivery;
+        this.refreshTokens = refreshTokens;
+        this.systemLogPublisher = systemLogPublisher;
+    }
 
     @Transactional
     public void requestEmailVerification(Long userId) {
@@ -38,6 +70,7 @@ public class AccountVerificationService {
         User user = lock(userId);
         verify(user, AccountChallengePurpose.VERIFY_EMAIL, user.getEmail(), code);
         user.setEmailVerified(true);
+        publishAuthUpdateLog(user, "Xác thực email tài khoản " + user.getUsername());
     }
 
     @Transactional
@@ -59,6 +92,7 @@ public class AccountVerificationService {
         User user = resolve(identifier).map(u -> lock(u.getId())).orElseThrow(AccountVerificationService::invalid);
         verify(user, AccountChallengePurpose.RESET_PASSWORD, destination(user, identifier), code);
         updatePassword(user, password);
+        publishAuthUpdateLog(user, "Đặt lại mật khẩu qua OTP cho tài khoản " + user.getUsername());
     }
 
     @Transactional(noRollbackFor = ResponseStatusException.class)
@@ -68,6 +102,25 @@ public class AccountVerificationService {
         verify(user, AccountChallengePurpose.CHANGE_PASSWORD, destination(user, identifier), code);
         if (!encoder.matches(currentPassword, user.getPasswordHash())) throw invalid();
         updatePassword(user, password);
+        publishAuthUpdateLog(user, "Đổi mật khẩu tài khoản " + user.getUsername());
+    }
+
+    private void publishAuthUpdateLog(User user, String description) {
+        if (systemLogPublisher == null || user == null) {
+            return;
+        }
+        systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                .userId(user.getId())
+                .username(user.getUsername())
+                .userRole(user.getRole())
+                .module(SystemLogModule.AUTH)
+                .action(SystemLogAction.UPDATE)
+                .status(SystemLogStatus.SUCCESS)
+                .resourceType("USER")
+                .resourceId(user.getId())
+                .resourceCode(user.getUsername())
+                .description(description)
+                .build());
     }
 
     private User lock(Long id) {

@@ -11,6 +11,10 @@ import com.datn.pc_store.modules.product.entity.*;
 import com.datn.pc_store.modules.product.enums.*;
 import com.datn.pc_store.modules.product.mapper.ProductMapper;
 import com.datn.pc_store.modules.product.repository.*;
+import com.datn.pc_store.modules.systemlog.dto.SystemLogCreateCommand;
+import com.datn.pc_store.modules.systemlog.enums.SystemLogAction;
+import com.datn.pc_store.modules.systemlog.enums.SystemLogModule;
+import com.datn.pc_store.modules.systemlog.event.SystemLogPublisher;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Pageable;
@@ -36,6 +40,7 @@ public class ProductService {
     private final CategoryRepository categoryRepository;
     private final ProductMapper productMapper;
     private final ProductStockService productStockService;
+    private final SystemLogPublisher systemLogPublisher;
 
     @Transactional(readOnly = true)
     public PageResponse<ProductResponse> getAllProducts(String keyword, ProductStatus status, ProductType productType,
@@ -100,6 +105,22 @@ public class ProductService {
         replaceCategories(saved.getId(), req.getCategoryIds(), req.getPrimaryCategoryId());
         replaceBuildingPcItems(saved.getId(), saved.getProductType(), req.getItems());
         log.info("Đã tạo sản phẩm id: {}", saved.getId());
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.CATALOG)
+                    .action(SystemLogAction.CREATE)
+                    .resourceType("PRODUCT")
+                    .resourceId(saved.getId())
+                    .resourceCode(saved.getCode())
+                    .description("Tạo sản phẩm mới " + saved.getName() + " (" + saved.getCode() + ")")
+                    .detailMap(SystemLogPublisher.details(
+                            "code", saved.getCode(),
+                            "name", saved.getName(),
+                            "price", saved.getPrice(),
+                            "productType", saved.getProductType() != null ? saved.getProductType().name() : null
+                    ))
+                    .build());
+        }
         return toResponse(saved);
     }
 
@@ -124,20 +145,65 @@ public class ProductService {
         replaceCategories(id, req.getCategoryIds(), req.getPrimaryCategoryId());
         replaceBuildingPcItems(id, saved.getProductType(), req.getItems());
         log.info("Đã cập nhật sản phẩm id: {}", id);
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.CATALOG)
+                    .action(SystemLogAction.UPDATE)
+                    .resourceType("PRODUCT")
+                    .resourceId(saved.getId())
+                    .resourceCode(saved.getCode())
+                    .description("Cập nhật thông tin sản phẩm " + saved.getName() + " (" + saved.getCode() + ")")
+                    .detailMap(SystemLogPublisher.details(
+                            "code", saved.getCode(),
+                            "name", saved.getName(),
+                            "price", saved.getPrice(),
+                            "status", saved.getStatus() != null ? saved.getStatus().name() : null
+                    ))
+                    .build());
+        }
         return toResponse(saved);
     }
 
     @Transactional
     public ProductResponse updateStatus(Long id, ProductStatus status) {
         Product product = lockProduct(id);
+        ProductStatus oldStatus = product.getStatus();
         product.setStatus(status);
-        return toResponse(productRepository.save(product));
+        Product saved = productRepository.save(product);
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.CATALOG)
+                    .action(SystemLogAction.UPDATE_STATUS)
+                    .resourceType("PRODUCT")
+                    .resourceId(saved.getId())
+                    .resourceCode(saved.getCode())
+                    .description("Chuyển trạng thái sản phẩm " + saved.getCode() + " từ " + oldStatus + " sang " + status)
+                    .detailMap(SystemLogPublisher.details(
+                            "oldStatus", oldStatus != null ? oldStatus.name() : null,
+                            "newStatus", status != null ? status.name() : null
+                    ))
+                    .build());
+        }
+        return toResponse(saved);
     }
 
     @Transactional
     public void deleteProduct(Long id) {
-        productRepository.delete(lockProduct(id));
+        Product product = lockProduct(id);
+        String productCode = product.getCode();
+        String productName = product.getName();
+        productRepository.delete(product);
         log.info("Đã xóa mềm sản phẩm id: {}", id);
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.CATALOG)
+                    .action(SystemLogAction.DELETE)
+                    .resourceType("PRODUCT")
+                    .resourceId(id)
+                    .resourceCode(productCode)
+                    .description("Xóa mềm sản phẩm " + productName + " (" + productCode + ")")
+                    .build());
+        }
     }
 
     private Product findProduct(Long id) {
