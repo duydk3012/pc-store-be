@@ -1,6 +1,6 @@
 -- PC Store: initial schema (fresh databases only).
 -- Contents: 01 Identity | 02 Suppliers | 03 Catalog | 04 Inventory
---           05 Sales | 06 Billing | 07 Warranty | 08 Delivery & Reviews
+--           05 Sales | 06 Billing | 07 Warranty | 08 Delivery & Reviews | 09 System Logs
 -- Schema sections follow foreign-key dependencies; indexes stay beside their tables.
 -- Tables use the final schema, with no historical ALTER/backfill steps.
 -- Numeric codes and index decisions are documented in readme/DATABASE_TYPES_AND_INDEXES.md.
@@ -297,6 +297,7 @@ CREATE TABLE receipt_items (
 
 CREATE INDEX idx_ri_receipt ON receipt_items (goods_receipt_id);
 CREATE INDEX idx_ri_poi ON receipt_items (purchase_order_item_id);
+CREATE INDEX idx_ri_receipt_poi ON receipt_items (goods_receipt_id, purchase_order_item_id);
 
 CREATE TABLE product_serials (
     id                           BIGINT            NOT NULL AUTO_INCREMENT,
@@ -321,6 +322,7 @@ CREATE INDEX idx_ps_receipt_item ON product_serials (receipt_item_id);
 
 CREATE INDEX idx_ps_serial_terminated ON product_serials (serial_number, is_terminated);
 CREATE INDEX idx_ps_serial_created ON product_serials (serial_number, created_date);
+CREATE INDEX idx_ps_status_terminated ON product_serials (status, is_terminated);
 
 CREATE TABLE purchase_returns (
     id                           BIGINT            NOT NULL AUTO_INCREMENT,
@@ -418,6 +420,8 @@ CREATE TABLE orders (
 CREATE INDEX idx_orders_user ON orders (user_id);
 CREATE INDEX idx_orders_status ON orders (status);
 CREATE INDEX idx_orders_type ON orders (type);
+CREATE INDEX idx_orders_status_mod_date ON orders (status, last_modified_date);
+CREATE INDEX idx_orders_status_create_date ON orders (status, created_date);
 
 CREATE TABLE order_items (
     id                           BIGINT            NOT NULL AUTO_INCREMENT,
@@ -500,6 +504,7 @@ CREATE TABLE invoices (
 
 CREATE INDEX idx_invoices_order ON invoices (order_id);
 CREATE INDEX idx_invoices_status ON invoices (status);
+CREATE INDEX idx_invoices_status_date ON invoices (status, invoice_date);
 
 CREATE TABLE payment (
     id                           BIGINT            NOT NULL AUTO_INCREMENT,
@@ -507,7 +512,7 @@ CREATE TABLE payment (
     payment_method_id            BIGINT            NOT NULL,
     amount                       BIGINT            NOT NULL DEFAULT 0,
     transaction_code             VARCHAR(255)      NULL,
-    status                       TINYINT UNSIGNED  NOT NULL DEFAULT 0 COMMENT '0: fail, 1: success',
+    status                       TINYINT UNSIGNED  NOT NULL DEFAULT 0 COMMENT '0: pending, 1: success, 2: failed',
     paid_at                      DATETIME(6)       NULL,
     created_date                 DATETIME(6)       NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     last_modified_date           DATETIME(6)       NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
@@ -515,7 +520,7 @@ CREATE TABLE payment (
     CONSTRAINT uk_payment_tx_code UNIQUE (transaction_code),
     CONSTRAINT fk_payment_order FOREIGN KEY (order_id) REFERENCES orders (id),
     CONSTRAINT fk_payment_method FOREIGN KEY (payment_method_id) REFERENCES payment_methods (id),
-    CONSTRAINT chk_payment_status CHECK (status BETWEEN 0 AND 1)
+    CONSTRAINT chk_payment_status CHECK (status BETWEEN 0 AND 2)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE INDEX idx_payment_order ON payment (order_id);
@@ -583,6 +588,7 @@ CREATE TABLE warranty_request (
     solution                     VARCHAR(500)      NULL,
     status                       TINYINT UNSIGNED  NOT NULL DEFAULT 0 COMMENT '0: pending, 1: in_progress, 2: rejected, 3: completed',
     completed_at                 DATETIME(6)       NULL,
+    total_cost                   BIGINT            NOT NULL DEFAULT 0 COMMENT 'Tổng chi phí khách phải trả = SUM(unit_cost * quantity)',
     created_by                   BIGINT            NULL,
     created_date                 DATETIME(6)       NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
     last_modified_by             BIGINT            NULL,
@@ -603,9 +609,12 @@ CREATE INDEX idx_wr_status ON warranty_request (status);
 CREATE TABLE warranty_parts (
     id                           BIGINT            NOT NULL AUTO_INCREMENT,
     warranty_request_id          BIGINT            NOT NULL,
-    product_id                   BIGINT            NOT NULL,
+    type                         TINYINT UNSIGNED  NOT NULL DEFAULT 0 COMMENT '0: WARRANTY, 1: REPAIR, 2: UPGRADE',
+    product_id                   BIGINT            NULL,
     quantity                     INT               NOT NULL DEFAULT 1,
     unit_cost                    BIGINT            NOT NULL DEFAULT 0,
+    original_price               BIGINT            NOT NULL DEFAULT 0 COMMENT 'Giá gốc sản phẩm tại thời điểm tạo part',
+    warranty_coverage_percent    INT               NOT NULL DEFAULT 100 COMMENT 'Phần trăm bảo hành áp dụng (type=WARRANTY). 100=miễn phí, 50=trả 50%',
     status                       TINYINT UNSIGNED  NOT NULL DEFAULT 0 COMMENT '0: pending, 1: reserved, 2: installed, 3: returned, 4: cancelled',
     created_by                   BIGINT            NULL,
     created_date                 DATETIME(6)       NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
@@ -614,6 +623,8 @@ CREATE TABLE warranty_parts (
     PRIMARY KEY (id),
     CONSTRAINT fk_wp_request FOREIGN KEY (warranty_request_id) REFERENCES warranty_request (id) ON DELETE CASCADE,
     CONSTRAINT fk_wp_product FOREIGN KEY (product_id) REFERENCES products (id),
+    CONSTRAINT chk_warranty_parts_type CHECK (type IN (0, 1, 2)),
+    CONSTRAINT chk_warranty_coverage CHECK (warranty_coverage_percent BETWEEN 0 AND 100),
     CONSTRAINT chk_warranty_parts_status CHECK (status BETWEEN 0 AND 4)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -711,3 +722,39 @@ CREATE TABLE product_favorites (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 CREATE INDEX idx_pf_product ON product_favorites (product_id);
+
+-- ============================================================================
+-- 09. SYSTEM LOGS & AUDIT TRAIL
+-- ============================================================================
+
+CREATE TABLE system_logs (
+    id                           BIGINT            NOT NULL AUTO_INCREMENT,
+    user_id                      BIGINT            NULL     COMMENT 'ID nguoi thao tac (NULL neu la guest, webhook hoac scheduler)',
+    username                     VARCHAR(50)       NULL     COMMENT 'Snapshot username tai thoi diem thao tac',
+    user_role                    TINYINT UNSIGNED  NULL     COMMENT '0: admin, 1: manager, 2: customer, 3: staff_warehouse, 4: staff_sales, 5: staff_tech',
+    module                       TINYINT UNSIGNED  NOT NULL COMMENT '0: auth, 1: user, 2: catalog, 3: supplier, 4: purchase_order, 5: goods_receipt, 6: product_serial, 7: purchase_return, 8: order, 9: payment, 10: delivery, 11: warranty, 12: system',
+    action                       TINYINT UNSIGNED  NOT NULL COMMENT '0: login, 1: logout, 2: create, 3: update, 4: update_status, 5: delete, 6: assign_serial, 7: payment_confirm, 8: payment_webhook, 9: export, 10: scheduled_job',
+    status                       TINYINT UNSIGNED  NOT NULL DEFAULT 1 COMMENT '0: failed, 1: success',
+    resource_type                VARCHAR(50)       NULL     COMMENT 'Loai tai nguyen tac dong: ORDER, GOODS_RECEIPT, WARRANTY_REQUEST, USER...',
+    resource_id                  BIGINT            NULL     COMMENT 'ID ban ghi bi tac dong',
+    resource_code                VARCHAR(100)      NULL     COMMENT 'Ma chung tu/ban ghi (VD: DH-10001, PN-10002, WR-10001)',
+    description                  VARCHAR(500)      NOT NULL COMMENT 'Mo ta ngan gon thao tac hien thi tren giao dien quan tri',
+    detail_json                  TEXT              NULL     COMMENT 'Chi tiet thay doi (old/new values hoac metadata da che thong tin nhay cam)',
+    ip_address                   VARCHAR(45)       NULL     COMMENT 'Dia chi IPv4 hoac IPv6 cua client',
+    user_agent                   VARCHAR(500)      NULL     COMMENT 'Thong tin trinh duyet / thiet bi goi API',
+    http_method                  VARCHAR(10)       NULL     COMMENT 'GET, POST, PUT, PATCH, DELETE',
+    request_uri                  VARCHAR(255)      NULL     COMMENT 'Duong dan endpoint API',
+    created_date                 DATETIME(6)       NOT NULL DEFAULT CURRENT_TIMESTAMP(6),
+    PRIMARY KEY (id),
+    CONSTRAINT fk_syslog_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE SET NULL,
+    CONSTRAINT chk_syslog_user_role CHECK (user_role IS NULL OR user_role IN (0, 1, 2, 3, 4, 5)),
+    CONSTRAINT chk_syslog_module CHECK (module BETWEEN 0 AND 12),
+    CONSTRAINT chk_syslog_action CHECK (action BETWEEN 0 AND 10),
+    CONSTRAINT chk_syslog_status CHECK (status IN (0, 1))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+CREATE INDEX idx_syslog_created_date ON system_logs (created_date);
+CREATE INDEX idx_syslog_module_action_date ON system_logs (module, action, created_date);
+CREATE INDEX idx_syslog_user_date ON system_logs (user_id, created_date);
+CREATE INDEX idx_syslog_resource ON system_logs (resource_type, resource_id, created_date);
+CREATE INDEX idx_syslog_status_date ON system_logs (status, created_date);
