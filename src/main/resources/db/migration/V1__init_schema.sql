@@ -152,7 +152,7 @@ CREATE TABLE products (
     name                         VARCHAR(255)      NOT NULL,
     code                         VARCHAR(50)       NOT NULL,
     price                        BIGINT            NULL,
-    description                  TEXT              NULL,
+    description                  LONGTEXT          NULL,
     specification                TEXT              NULL,
     product_type                 TINYINT UNSIGNED  NOT NULL DEFAULT 0 COMMENT '0: other, 1: pc',
     status                       TINYINT UNSIGNED  NOT NULL DEFAULT 1 COMMENT '0: inactive, 1: active, 2: out_of_stock',
