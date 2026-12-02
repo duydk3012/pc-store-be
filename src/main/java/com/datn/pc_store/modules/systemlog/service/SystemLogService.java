@@ -16,6 +16,7 @@ import com.datn.pc_store.modules.systemlog.repository.SystemLogRepository;
 import jakarta.persistence.criteria.Predicate;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
@@ -75,7 +76,21 @@ public class SystemLogService {
                     .createdDate(Instant.now())
                     .build();
 
-            SystemLog saved = systemLogRepository.save(entity);
+            SystemLog saved;
+            try {
+                saved = systemLogRepository.save(entity);
+                systemLogRepository.flush();
+            } catch (DataIntegrityViolationException fkEx) {
+                if (entity.getUserId() != null) {
+                    log.warn("Lỗi khóa ngoại user_id={} khi lưu nhật ký, tự động fallback userId=null (username={})",
+                            entity.getUserId(), entity.getUsername());
+                    entity.setUserId(null);
+                    saved = systemLogRepository.save(entity);
+                    systemLogRepository.flush();
+                } else {
+                    throw fkEx;
+                }
+            }
             return toResponse(saved);
         } catch (Exception ex) {
             log.error("Lỗi khi lưu nhật ký hệ thống (module={}, action={}): {}",

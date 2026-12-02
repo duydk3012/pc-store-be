@@ -8,6 +8,10 @@ import com.datn.pc_store.modules.goodsreceipt.repository.ProductSerialRepository
 import com.datn.pc_store.modules.order.repository.OrderItemSerialRepository;
 import com.datn.pc_store.modules.product.entity.Product;
 import com.datn.pc_store.modules.product.repository.ProductRepository;
+import com.datn.pc_store.modules.systemlog.dto.SystemLogCreateCommand;
+import com.datn.pc_store.modules.systemlog.enums.SystemLogAction;
+import com.datn.pc_store.modules.systemlog.enums.SystemLogModule;
+import com.datn.pc_store.modules.systemlog.event.SystemLogPublisher;
 import com.datn.pc_store.modules.user.repository.UserRepository;
 import com.datn.pc_store.modules.warranty.dto.*;
 import com.datn.pc_store.modules.warranty.entity.*;
@@ -33,6 +37,7 @@ public class WarrantyRequestService {
     private final ProductRepository products;
     private final UserRepository users;
     private final EntityManager entityManager;
+    private final SystemLogPublisher systemLogPublisher;
 
     @Transactional
     public WarrantyRequestResponse create(WarrantyRequestCreateRequest input) {
@@ -92,6 +97,22 @@ public class WarrantyRequestService {
 
         request.setTotalCost(grandTotalCost);
         requests.save(request);
+
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.WARRANTY)
+                    .action(SystemLogAction.CREATE)
+                    .resourceType("WARRANTY_REQUEST")
+                    .resourceId(request.getId())
+                    .resourceCode(request.getRequestCode())
+                    .description("Tiếp nhận phiếu yêu cầu bảo hành " + request.getRequestCode())
+                    .detailMap(SystemLogPublisher.details(
+                            "warrantyId", request.getWarrantyId(),
+                            "customerId", request.getCustomerId(),
+                            "totalCost", request.getTotalCost()
+                    ))
+                    .build());
+        }
 
         return new WarrantyRequestResponse(
                 request.getId(),

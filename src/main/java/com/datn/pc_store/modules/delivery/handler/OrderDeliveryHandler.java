@@ -12,6 +12,10 @@ import com.datn.pc_store.modules.order.service.InvoiceService;
 import com.datn.pc_store.modules.order.service.OrderSerialService;
 import com.datn.pc_store.modules.payment.service.PaymentService;
 import com.datn.pc_store.modules.product.service.ProductStockService;
+import com.datn.pc_store.modules.systemlog.dto.SystemLogCreateCommand;
+import com.datn.pc_store.modules.systemlog.enums.SystemLogAction;
+import com.datn.pc_store.modules.systemlog.enums.SystemLogModule;
+import com.datn.pc_store.modules.systemlog.event.SystemLogPublisher;
 import com.datn.pc_store.modules.warranty.service.WarrantyActivationService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
@@ -30,6 +34,7 @@ public class OrderDeliveryHandler implements DeliveryResourceHandler {
     private final InvoiceService invoiceService;
     private final PaymentService paymentService;
     private final ProductStockService productStockService;
+    private final SystemLogPublisher systemLogPublisher;
 
     @Override
     public DeliveryResourceType getResourceType() {
@@ -89,6 +94,22 @@ public class OrderDeliveryHandler implements DeliveryResourceHandler {
             }
             invoiceService.cancelInvoiceForOrder(resourceId);
             paymentService.cancelPendingPaymentsForOrder(resourceId);
+        }
+        if (systemLogPublisher != null) {
+            OrderStatus targetOrderStatus = order.getStatus();
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.ORDER)
+                    .action(SystemLogAction.UPDATE_STATUS)
+                    .resourceType("ORDER")
+                    .resourceId(order.getId())
+                    .resourceCode(order.getCode())
+                    .description("Cập nhật trạng thái đơn hàng " + order.getCode() + " từ DELIVERING sang " + targetOrderStatus + " theo kết quả giao vận")
+                    .detailMap(SystemLogPublisher.details(
+                            "oldStatus", OrderStatus.DELIVERING.name(),
+                            "newStatus", targetOrderStatus != null ? targetOrderStatus.name() : null,
+                            "deliveryStatus", status != null ? status.name() : null
+                    ))
+                    .build());
         }
     }
 

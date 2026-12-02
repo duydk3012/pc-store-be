@@ -82,7 +82,7 @@ public class AuthService {
                     .resourceId(user.getId())
                     .resourceCode(user.getUsername())
                     .description("Đăng ký tài khoản khách hàng mới: " + user.getUsername())
-                    .detailMap(Map.of("username", user.getUsername(), "email", user.getEmail(), "role", user.getRole().name()))
+                    .detailMap(SystemLogPublisher.details("username", user.getUsername(), "email", user.getEmail(), "role", user.getRole() != null ? user.getRole().name() : null))
                     .build());
         }
 
@@ -105,7 +105,7 @@ public class AuthService {
                         .resourceType("USER")
                         .resourceCode(req.username())
                         .description("Đăng nhập thất bại với tài khoản " + req.username())
-                        .detailMap(Map.of("username", req.username(), "reason", ex.getClass().getSimpleName()))
+                        .detailMap(SystemLogPublisher.details("username", req.username(), "reason", ex.getClass().getSimpleName()))
                         .build());
             }
             throw ex;
@@ -123,7 +123,7 @@ public class AuthService {
                     .resourceId(user.getId())
                     .resourceCode(user.getUsername())
                     .description("Người dùng " + user.getUsername() + " đăng nhập hệ thống thành công")
-                    .detailMap(Map.of("username", user.getUsername(), "role", user.getRole().name()))
+                    .detailMap(SystemLogPublisher.details("username", user.getUsername(), "role", user.getRole() != null ? user.getRole().name() : null))
                     .build());
         }
         return issueTokens(user);
@@ -156,7 +156,24 @@ public class AuthService {
     /** Đăng xuất thiết bị hiện tại. Luôn thành công (idempotent). */
     @Transactional
     public void logout(String rawToken) {
-        refreshTokenService.findByRaw(rawToken).ifPresent(t -> t.setRevoked(true));
+        refreshTokenService.findByRaw(rawToken).ifPresent(t -> {
+            t.setRevoked(true);
+            if (systemLogPublisher != null) {
+                User user = userRepository.findById(t.getUserId()).orElse(null);
+                systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                        .userId(user != null ? user.getId() : t.getUserId())
+                        .username(user != null ? user.getUsername() : null)
+                        .userRole(user != null ? user.getRole() : null)
+                        .module(SystemLogModule.AUTH)
+                        .action(SystemLogAction.LOGOUT)
+                        .status(SystemLogStatus.SUCCESS)
+                        .resourceType("USER")
+                        .resourceId(t.getUserId())
+                        .resourceCode(user != null ? user.getUsername() : null)
+                        .description("Đăng xuất thiết bị hiện tại" + (user != null ? (" của tài khoản " + user.getUsername()) : ""))
+                        .build());
+            }
+        });
     }
 
     /** Đăng xuất mọi thiết bị. */

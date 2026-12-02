@@ -9,6 +9,10 @@ import com.datn.pc_store.modules.purchasereturn.entity.PurchaseReturn;
 import com.datn.pc_store.modules.purchasereturn.entity.PurchaseReturnItem;
 import com.datn.pc_store.modules.purchasereturn.enums.PurchaseReturnStatus;
 import com.datn.pc_store.modules.purchasereturn.repository.PurchaseReturnRepository;
+import com.datn.pc_store.modules.systemlog.dto.SystemLogCreateCommand;
+import com.datn.pc_store.modules.systemlog.enums.SystemLogAction;
+import com.datn.pc_store.modules.systemlog.enums.SystemLogModule;
+import com.datn.pc_store.modules.systemlog.event.SystemLogPublisher;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Component;
 
@@ -20,6 +24,7 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class PurchaseReturnDeliveryHandler implements DeliveryResourceHandler {
     private final PurchaseReturnRepository purchaseReturnRepository;
+    private final SystemLogPublisher systemLogPublisher;
 
     @Override
     public DeliveryResourceType getResourceType() {
@@ -69,6 +74,22 @@ public class PurchaseReturnDeliveryHandler implements DeliveryResourceHandler {
                         : ProductSerialStatus.DEFECTIVE);
                 item.getProductSerial().setTerminated(delivered);
             }
+        }
+        if (systemLogPublisher != null) {
+            PurchaseReturnStatus newStatus = purchaseReturn.getStatus();
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.PURCHASE_RETURN)
+                    .action(SystemLogAction.UPDATE_STATUS)
+                    .resourceType("PURCHASE_RETURN")
+                    .resourceId(purchaseReturn.getId())
+                    .resourceCode(purchaseReturn.getCode())
+                    .description("Cập nhật trạng thái phiếu hoàn trả NCC " + purchaseReturn.getCode() + " sang " + newStatus + " theo kết quả giao vận")
+                    .detailMap(SystemLogPublisher.details(
+                            "oldStatus", PurchaseReturnStatus.DELIVERING.name(),
+                            "newStatus", newStatus != null ? newStatus.name() : null,
+                            "deliveryStatus", status != null ? status.name() : null
+                    ))
+                    .build());
         }
     }
 
