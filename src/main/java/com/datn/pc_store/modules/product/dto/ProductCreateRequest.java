@@ -38,8 +38,8 @@ public class ProductCreateRequest {
     @Schema(description = "Đường dẫn duy nhất; tự động tạo từ tên nếu không nhập", example = "card-man-hinh-asus-rtx-5070")
     private String slug;
 
-    @Size(max = 16000, message = "Mô tả tối đa 16000 ký tự")
-    @Schema(description = "Mô tả sản phẩm, tối đa 16000 ký tự (không bắt buộc)", example = "Card đồ họa dành cho chơi game và thiết kế")
+    @Size(max = 50000, message = "Mô tả tối đa 50000 ký tự")
+    @Schema(description = "Mô tả sản phẩm, tối đa 50000 ký tự (không bắt buộc)", example = "Card đồ họa dành cho chơi game và thiết kế")
     private String description;
 
     @Size(max = 16000, message = "Thông số kỹ thuật tối đa 16000 ký tự")
