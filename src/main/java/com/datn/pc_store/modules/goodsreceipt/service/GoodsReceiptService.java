@@ -594,7 +594,7 @@ public class GoodsReceiptService {
             throw new BadRequestException("Đơn đặt hàng đã bị xóa.");
         }
         if (po.getStatus() != PurchaseOrderStatus.APPROVED) {
-            throw conflict("Chỉ được tạo phiếu nhập cho đơn đặt hàng đã duyệt (APPROVED). Trạng thái hiện tại: " + po.getStatus());
+            throw conflict("Chỉ được tạo phiếu nhập cho đơn đặt hàng đã xác nhận (APPROVED). Trạng thái hiện tại: " + po.getStatus());
         }
         return po;
     }
@@ -769,7 +769,7 @@ public class GoodsReceiptService {
             throw new BadRequestException("Đơn đặt hàng đã bị xóa.");
         }
         if (po.getStatus() != PurchaseOrderStatus.APPROVED) {
-            throw conflict("Chỉ được xác nhận phiếu nhập cho đơn đặt hàng đã duyệt (APPROVED). Trạng thái hiện tại: " + po.getStatus());
+            throw conflict("Chỉ được xác nhận phiếu nhập cho đơn đặt hàng đã xác nhận (APPROVED). Trạng thái hiện tại: " + po.getStatus());
         }
         return po;
     }

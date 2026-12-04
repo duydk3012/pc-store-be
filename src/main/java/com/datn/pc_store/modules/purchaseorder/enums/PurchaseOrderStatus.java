@@ -5,9 +5,9 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Getter;
 
 @Getter
-@Schema(description = "Trạng thái đơn nhập: DRAFT (0 - Nháp), PENDING (1 - Chờ xử lý), APPROVED (2 - Đã duyệt), RECEIVED (3 - Đã nhận), CANCELLED (4 - Đã hủy)")
+@Schema(description = "Trạng thái đơn nhập: DRAFT (0 - Nháp), APPROVED (2 - Đã xác nhận), RECEIVED (3 - Đã nhận đủ), CANCELLED (4 - Đã hủy)")
 public enum PurchaseOrderStatus {
-    DRAFT(0), PENDING(1), APPROVED(2), RECEIVED(3), CANCELLED(4);
+    DRAFT(0), APPROVED(2), RECEIVED(3), CANCELLED(4);
 
     private final int value;
 

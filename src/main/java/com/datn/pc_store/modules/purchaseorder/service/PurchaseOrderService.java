@@ -139,18 +139,17 @@ public class PurchaseOrderService {
         if (current == target) return purchaseOrderMapper.toResponse(order);
 
         boolean allowed = switch (current) {
-            case DRAFT -> target == PurchaseOrderStatus.PENDING || target == PurchaseOrderStatus.CANCELLED;
-            case PENDING -> target == PurchaseOrderStatus.APPROVED || target == PurchaseOrderStatus.CANCELLED;
+            case DRAFT -> target == PurchaseOrderStatus.APPROVED;
             case APPROVED -> target == PurchaseOrderStatus.RECEIVED || target == PurchaseOrderStatus.CANCELLED;
             case RECEIVED, CANCELLED -> false;
         };
         if (!allowed) throw conflict("Không thể chuyển đơn nhập từ " + current + " sang " + target + ".");
 
         switch (target) {
-            case PENDING, APPROVED -> validateReady(order);
+            case APPROVED -> validateReady(order);
             case CANCELLED -> {
-                if (hasReceivedItems(order) || purchaseOrderRepository.countOpenOrConfirmedReceipts(id) > 0) {
-                    throw conflict("Không thể hủy đơn đã nhận hàng hoặc có phiếu nhập đang chờ/xác nhận.");
+                if (hasReceivedItems(order) || purchaseOrderRepository.countReceipts(id) > 0) {
+                    throw conflict("Không thể hủy đơn đã nhận hàng hoặc đã phát sinh phiếu nhập hàng.");
                 }
             }
             case RECEIVED -> validateFullyReceived(order);
@@ -210,7 +209,7 @@ public class PurchaseOrderService {
     }
 
     private void validateReady(PurchaseOrder order) {
-        if (order.getItems().isEmpty()) throw new BadRequestException("Đơn nhập phải có ít nhất một mặt hàng trước khi gửi/duyệt.");
+        if (order.getItems().isEmpty()) throw new BadRequestException("Đơn nhập phải có ít nhất một mặt hàng trước khi xác nhận.");
         validateSupplier(order.getSupplierId());
         validateDates(order.getOrderDate(), order.getExpectedDate());
         validateProducts(order.getItems().stream().map(PurchaseOrderItem::getProductId).collect(Collectors.toSet()));
@@ -231,7 +230,7 @@ public class PurchaseOrderService {
             throw new BadRequestException("Tổng tiền đơn nhập không khớp với chi tiết mặt hàng.");
         }
         if (hasReceivedItems(order) || purchaseOrderRepository.countReceipts(order.getId()) > 0) {
-            throw conflict("Đơn nhập đã phát sinh dữ liệu nhận hàng, không thể gửi hoặc duyệt lại.");
+            throw conflict("Đơn nhập đã phát sinh dữ liệu nhận hàng, không thể xác nhận lại.");
         }
     }
 
