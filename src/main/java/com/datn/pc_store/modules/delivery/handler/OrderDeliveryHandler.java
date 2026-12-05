@@ -79,6 +79,14 @@ public class OrderDeliveryHandler implements DeliveryResourceHandler {
             order.setStatus(OrderStatus.COMPLETED);
             orderSerialService.markSold(resourceId);
             warrantyActivationService.activateForCompletedOrder(order);
+            orderRepository.saveAndFlush(order);
+            if (productStockService != null && order.getItems() != null && !order.getItems().isEmpty()) {
+                List<Long> productIds = order.getItems().stream()
+                        .map(OrderItem::getProductId)
+                        .distinct()
+                        .toList();
+                productStockService.syncProductStockStatus(productIds);
+            }
             invoiceService.createInvoiceForCompletedOrder(order);
             paymentService.completePaymentForOrder(order);
         } else {
