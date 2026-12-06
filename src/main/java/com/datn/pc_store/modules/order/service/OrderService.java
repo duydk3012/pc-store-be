@@ -431,6 +431,15 @@ public class OrderService {
             }
         }
 
+        if (!isStaffOrAdmin
+                && currentStatus == OrderStatus.DELIVERING
+                && newStatus == OrderStatus.COMPLETED
+                && deliveryService.existsForResource(DeliveryResourceType.ORDER, id)) {
+            deliveryService.completeByResourceConfirmation(DeliveryResourceType.ORDER, id, currentUserId);
+            Order refreshed = orderRepository.findById(id).orElse(order);
+            return mapOrderWithSerials(refreshed);
+        }
+
         if (currentStatus == OrderStatus.DELIVERING
                 && (newStatus == OrderStatus.COMPLETED || newStatus == OrderStatus.CANCELLED || newStatus == OrderStatus.RETURNED)
                 && deliveryService.existsForResource(DeliveryResourceType.ORDER, id)) {

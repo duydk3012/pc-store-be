@@ -31,7 +31,7 @@ public class PurchaseOrderController {
                     + "Mặc định 10 đơn/trang, sort=createdDate,desc. Có thể lặp lại sort; các trường cho phép: id, code, name, supplierId, orderDate, expectedDate, status, totalAmount, createdDate, createdBy, lastModifiedDate, lastModifiedBy. Sort hoặc khoảng thời gian sai trả về 400.")
     public ResponseEntity<PageResponse<PurchaseOrderResponse>> getAllOrders(
             @Parameter(description = "Từ khóa tìm kiếm theo mã hoặc tên đơn") @RequestParam(required = false) String keyword,
-            @Parameter(description = "Lọc DRAFT, PENDING, APPROVED, RECEIVED hoặc CANCELLED") @RequestParam(required = false) PurchaseOrderStatus status,
+            @Parameter(description = "Lọc DRAFT, APPROVED, RECEIVED hoặc CANCELLED") @RequestParam(required = false) PurchaseOrderStatus status,
             @Parameter(description = "Lọc theo ID nhà cung cấp") @RequestParam(required = false) Long supplierId,
             @Parameter(description = "Từ thời điểm đặt hàng, ISO 8601", example = "2026-10-01T00:00:00Z")
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant fromDate,
@@ -74,9 +74,9 @@ public class PurchaseOrderController {
     }
 
     @PatchMapping("/{id}/status")
-    @Operation(summary = "Gửi duyệt, duyệt, hủy hoặc hoàn tất đơn nhập",
-            description = "Luồng: DRAFT → PENDING → APPROVED → RECEIVED. Gửi/duyệt yêu cầu ít nhất một mặt hàng và dữ liệu liên quan còn hợp lệ. "
-                    + "DRAFT/PENDING/APPROVED có thể chuyển CANCELLED nếu chưa nhận hàng và không có phiếu nhập PENDING/CONFIRMED. "
+    @Operation(summary = "Xác nhận, hủy hoặc hoàn tất đơn nhập",
+            description = "Luồng: DRAFT → APPROVED → RECEIVED (hoặc APPROVED → CANCELLED). Xác nhận (DRAFT → APPROVED) yêu cầu ít nhất một mặt hàng và dữ liệu liên quan còn hợp lệ. "
+                    + "Chỉ đơn ở trạng thái APPROVED khi chưa nhận hàng và chưa phát sinh phiếu nhập nào mới có thể chuyển CANCELLED; đơn DRAFT muốn bỏ thì dùng API xóa. "
                     + "RECEIVED yêu cầu nhận đủ mọi mặt hàng, số lượng khớp các phiếu nhập CONFIRMED và không còn phiếu PENDING. Không cập nhật tồn kho, serial hoặc tạo phiếu nhập tại đây. "
                     + "Không quay về DRAFT; RECEIVED/CANCELLED là trạng thái kết thúc. Gửi lại đúng trạng thái hiện tại không làm thay đổi đơn. Trả về 409 nếu chuyển trạng thái không hợp lệ.")
     public ResponseEntity<PurchaseOrderResponse> updateStatus(

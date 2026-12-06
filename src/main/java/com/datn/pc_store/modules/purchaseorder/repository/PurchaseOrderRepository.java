@@ -41,9 +41,6 @@ public interface PurchaseOrderRepository extends JpaRepository<PurchaseOrder, Lo
     @Query(value = "SELECT COUNT(*) FROM goods_receipts WHERE purchase_order_id = :id", nativeQuery = true)
     long countReceipts(@Param("id") Long id);
 
-    @Query(value = "SELECT COUNT(*) FROM goods_receipts WHERE purchase_order_id = :id AND status IN (0, 1)", nativeQuery = true)
-    long countOpenOrConfirmedReceipts(@Param("id") Long id);
-
     @Query(value = "SELECT COUNT(*) FROM goods_receipts WHERE purchase_order_id = :id AND status = 0", nativeQuery = true)
     long countPendingReceipts(@Param("id") Long id);
 

@@ -41,6 +41,6 @@ public class PurchaseOrderUpdateRequest {
 
     @Valid
     @Size(max = 500, message = "Một đơn nhập tối đa 500 mặt hàng")
-    @Schema(description = "Danh sách mặt hàng đặt mua; có thể rỗng khi lưu nháp, phải có ít nhất một mặt hàng khi gửi duyệt")
+    @Schema(description = "Danh sách mặt hàng đặt mua; có thể rỗng khi lưu nháp, phải có ít nhất một mặt hàng khi xác nhận")
     private List<@NotNull PurchaseOrderItemRequest> items;
 }

@@ -241,6 +241,40 @@ public class DeliveryService {
         return toResponse(saved);
     }
 
+    @Transactional
+    public void completeByResourceConfirmation(DeliveryResourceType resourceType, Long resourceId, Long currentUserId) {
+        Delivery delivery = deliveryRepository.findFirstByResourceTypeAndResourceIdOrderByIdDesc(resourceType, resourceId)
+                .orElseThrow(() -> new ResourceNotFoundException("Vận đơn", "resourceId", resourceId));
+        Delivery locked = deliveryRepository.findForUpdate(delivery.getId())
+                .orElseThrow(() -> new ResourceNotFoundException("Vận đơn", "id", delivery.getId()));
+
+        DeliveryStatus current = locked.getStatus();
+        if (current == DeliveryStatus.RETURNED) {
+            throw new BadRequestException("Vận đơn đã hoàn trả, không thể xác nhận giao hàng thành công.");
+        }
+
+        locked.setStatus(DeliveryStatus.DELIVERED);
+        locked.setLastModifiedBy(currentUserId);
+        handlerFactory.get(locked.getResourceType()).onTerminalStatus(locked.getResourceId(), DeliveryStatus.DELIVERED);
+        Delivery saved = deliveryRepository.saveAndFlush(locked);
+        if (current != DeliveryStatus.DELIVERED && systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.DELIVERY)
+                    .action(SystemLogAction.UPDATE_STATUS)
+                    .resourceType("DELIVERY")
+                    .resourceId(saved.getId())
+                    .resourceCode(saved.getTrackingCode())
+                    .description("Khách hàng xác nhận nhận hàng: chuyển vận đơn #" + saved.getId() + " từ " + current + " sang DELIVERED")
+                    .detailMap(SystemLogPublisher.details(
+                            "oldStatus", current.name(),
+                            "newStatus", DeliveryStatus.DELIVERED.name(),
+                            "resourceType", saved.getResourceType() != null ? saved.getResourceType().name() : null,
+                            "resourceId", saved.getResourceId()
+                    ))
+                    .build());
+        }
+    }
+
     @Transactional(readOnly = true)
     public boolean existsForResource(DeliveryResourceType resourceType, Long resourceId) {
         return deliveryRepository.existsByResourceTypeAndResourceId(resourceType, resourceId);
