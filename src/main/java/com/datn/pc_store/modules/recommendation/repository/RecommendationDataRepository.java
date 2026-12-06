@@ -1,8 +1,12 @@
 package com.datn.pc_store.modules.recommendation.repository;
 
 import com.datn.pc_store.modules.product.enums.ProductType;
+import com.datn.pc_store.modules.recommendation.engine.HybridRecommendationModel;
 import com.datn.pc_store.modules.recommendation.engine.ProductFeatureRecord;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Repository;
 
@@ -15,28 +19,35 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Truy vấn đọc trực tiếp dữ liệu thật từ các bảng catalog, tồn kho, đơn hàng,
- * đánh giá, yêu thích và giỏ hàng phục vụ huấn luyện mô hình gợi ý trong bộ nhớ.
+ * Truy vấn đọc dữ liệu thật từ catalog, tồn kho, giỏ hàng/yêu thích và kết quả khai phá SPMF active
+ * (`mining_product_clusters`, `mining_association_rules`) để cung cấp cho RecommendationService.
  */
+@Slf4j
 @Repository
 @RequiredArgsConstructor
 public class RecommendationDataRepository {
 
     private final JdbcTemplate jdbcTemplate;
+    private final ObjectMapper objectMapper;
 
-    public List<ProductFeatureRecord> loadActiveProducts() {
-        // 1. Lấy tất cả liên kết danh mục của sản phẩm (để hỗ trợ lọc cả danh mục cha và con)
+    public List<ProductFeatureRecord> loadActiveProducts(boolean excludeSeedOrders, long demoSeedMaxOrderId) {
+        return loadActiveProducts(excludeSeedOrders, demoSeedMaxOrderId, 30200L);
+    }
+
+    public List<ProductFeatureRecord> loadActiveProducts(
+            boolean excludeSeedOrders,
+            long demoSeedMaxOrderId,
+            long demoSeedMaxReviewId
+    ) {
         Map<Long, Set<Long>> allCategoriesByProduct = new HashMap<>();
         jdbcTemplate.query(
                 "SELECT product_id, category_id FROM category_products",
                 rs -> {
-                    long pid = rs.getLong("product_id");
-                    long cid = rs.getLong("category_id");
-                    allCategoriesByProduct.computeIfAbsent(pid, k -> new HashSet<>()).add(cid);
+                    allCategoriesByProduct.computeIfAbsent(rs.getLong("product_id"), k -> new HashSet<>())
+                            .add(rs.getLong("category_id"));
                 }
         );
 
-        // 2. Lấy số lượng serial IN_STOCK (status = 2, is_terminated = 0)
         Map<Long, Integer> inStockMap = new HashMap<>();
         jdbcTemplate.query(
                 """
@@ -50,7 +61,6 @@ public class RecommendationDataRepository {
                 }
         );
 
-        // 3. Lấy số lượng đang giữ chỗ (đơn PENDING/CONFIRMED chưa gán serial) - đồng nhất với ProductStockService
         Map<Long, Integer> reservedMap = new HashMap<>();
         jdbcTemplate.query(
                 """
@@ -71,38 +81,69 @@ public class RecommendationDataRepository {
                 }
         );
 
-        // 4. Lấy thống kê đánh giá trung bình & số lượt đánh giá
         Map<Long, double[]> ratingStatsMap = new HashMap<>();
-        jdbcTemplate.query(
-                """
-                SELECT product_id, AVG(rating) AS avg_rating, COUNT(id) AS review_cnt
-                FROM product_reviews
-                GROUP BY product_id
-                """,
-                rs -> {
-                    ratingStatsMap.put(
-                            rs.getLong("product_id"),
-                            new double[]{rs.getDouble("avg_rating"), rs.getInt("review_cnt")}
-                    );
-                }
-        );
+        if (excludeSeedOrders) {
+            jdbcTemplate.query(
+                    """
+                    SELECT product_id, AVG(rating) AS avg_rating, COUNT(id) AS review_cnt
+                    FROM product_reviews
+                    WHERE id > ?
+                    GROUP BY product_id
+                    """,
+                    rs -> {
+                        ratingStatsMap.put(
+                                rs.getLong("product_id"),
+                                new double[]{rs.getDouble("avg_rating"), rs.getInt("review_cnt")}
+                        );
+                    },
+                    demoSeedMaxReviewId
+            );
+        } else {
+            jdbcTemplate.query(
+                    """
+                    SELECT product_id, AVG(rating) AS avg_rating, COUNT(id) AS review_cnt
+                    FROM product_reviews
+                    GROUP BY product_id
+                    """,
+                    rs -> {
+                        ratingStatsMap.put(
+                                rs.getLong("product_id"),
+                                new double[]{rs.getDouble("avg_rating"), rs.getInt("review_cnt")}
+                        );
+                    }
+            );
+        }
 
-        // 5. Lấy tổng số lượng đã bán thành công (orders.status = 4 COMPLETED)
         Map<Long, Integer> soldMap = new HashMap<>();
-        jdbcTemplate.query(
-                """
-                SELECT oi.product_id, COALESCE(SUM(oi.quantity), 0) AS sold_qty
-                FROM order_items oi
-                JOIN orders o ON o.id = oi.order_id
-                WHERE o.status = 4
-                GROUP BY oi.product_id
-                """,
-                rs -> {
-                    soldMap.put(rs.getLong("product_id"), rs.getInt("sold_qty"));
-                }
-        );
+        if (excludeSeedOrders) {
+            jdbcTemplate.query(
+                    """
+                    SELECT oi.product_id, COALESCE(SUM(oi.quantity), 0) AS sold_qty
+                    FROM order_items oi
+                    JOIN orders o ON o.id = oi.order_id
+                    WHERE o.status = 4 AND o.id > ?
+                    GROUP BY oi.product_id
+                    """,
+                    rs -> {
+                        soldMap.put(rs.getLong("product_id"), rs.getInt("sold_qty"));
+                    },
+                    demoSeedMaxOrderId
+            );
+        } else {
+            jdbcTemplate.query(
+                    """
+                    SELECT oi.product_id, COALESCE(SUM(oi.quantity), 0) AS sold_qty
+                    FROM order_items oi
+                    JOIN orders o ON o.id = oi.order_id
+                    WHERE o.status = 4
+                    GROUP BY oi.product_id
+                    """,
+                    rs -> {
+                        soldMap.put(rs.getLong("product_id"), rs.getInt("sold_qty"));
+                    }
+            );
+        }
 
-        // 6. Nạp danh sách sản phẩm ACTIVE chưa xóa kèm thông tin thương hiệu & danh mục chính
         List<ProductFeatureRecord> records = new ArrayList<>();
         jdbcTemplate.query(
                 """
@@ -120,9 +161,7 @@ public class RecommendationDataRepository {
                 """,
                 rs -> {
                     long pid = rs.getLong("id");
-                    int inStock = inStockMap.getOrDefault(pid, 0);
-                    int reserved = reservedMap.getOrDefault(pid, 0);
-                    int availableStock = Math.max(0, inStock - reserved);
+                    int availableStock = Math.max(0, inStockMap.getOrDefault(pid, 0) - reservedMap.getOrDefault(pid, 0));
 
                     double[] rStats = ratingStatsMap.get(pid);
                     double avgRating = rStats != null ? rStats[0] : 0.0;
@@ -141,10 +180,7 @@ public class RecommendationDataRepository {
                     long rawPrice = rs.getLong("price");
                     Long price = rs.wasNull() ? null : rawPrice;
 
-                    int pTypeCode = rs.getInt("product_type");
-                    ProductType productType = pTypeCode == 1 ? ProductType.PC : ProductType.OTHER;
-
-                    Set<Long> catIds = allCategoriesByProduct.getOrDefault(pid, Set.of());
+                    ProductType productType = rs.getInt("product_type") == 1 ? ProductType.PC : ProductType.OTHER;
 
                     records.add(new ProductFeatureRecord(
                             pid,
@@ -160,7 +196,7 @@ public class RecommendationDataRepository {
                             primCatId,
                             rs.getString("primary_category_name"),
                             parentCatId,
-                            catIds,
+                            allCategoriesByProduct.getOrDefault(pid, Set.of()),
                             availableStock,
                             avgRating,
                             reviewCnt,
@@ -173,75 +209,197 @@ public class RecommendationDataRepository {
     }
 
     /**
-     * Nạp giỏ sản phẩm của các đơn hàng hoàn tất (orders.status = 4) phục vụ tính Co-Purchase.
+     * Nạp nhãn phân cụm sản phẩm thật từ bảng mining_product_clusters (run is_active = 1).
      */
-    public Map<Long, Set<Long>> loadCompletedOrderBaskets() {
+    public Map<Long, String> loadActiveProductClusters() {
+        Map<Long, String> map = new HashMap<>();
+        try {
+            jdbcTemplate.query(
+                    """
+                    SELECT mpc.product_id, mpc.cluster_label
+                    FROM mining_product_clusters mpc
+                    JOIN mining_model_runs r ON r.id = mpc.run_id
+                    WHERE r.model_type = 3 AND r.is_active = 1 AND r.status = 1
+                    """,
+                    rs -> {
+                        map.put(rs.getLong("product_id"), rs.getString("cluster_label"));
+                    }
+            );
+        } catch (Exception e) {
+            log.debug("Chưa đọc được mining_product_clusters: {}", e.getMessage());
+        }
+        return map;
+    }
+
+    /**
+     * Nạp luật kết hợp đang active từ bảng mining_association_rules (SPMF).
+     * Khi allowDemoRules = false: chỉ nạp luật có data_origin = 0 (REAL) để bảo đảm không trộn đơn giả.
+     */
+    public ActiveMiningRulesSnapshot loadActiveAssociationRules(boolean allowDemoRules) {
+        try {
+            String originClause = allowDemoRules ? "" : "AND r.data_origin = 0";
+            List<Map<String, Object>> activeRuns = jdbcTemplate.queryForList(
+                    """
+                    SELECT r.id, r.data_origin, r.metrics_json
+                    FROM mining_model_runs r
+                    WHERE r.model_type = 0 AND r.is_active = 1 AND r.status = 1 %s
+                    ORDER BY r.finished_at DESC, r.id DESC
+                    LIMIT 1
+                    """.formatted(originClause)
+            );
+            if (activeRuns.isEmpty()) {
+                return new ActiveMiningRulesSnapshot(List.of(), "NONE", 0);
+            }
+
+            Map<String, Object> runRow = activeRuns.get(0);
+            long runId = ((Number) runRow.get("id")).longValue();
+            int originCode = ((Number) runRow.get("data_origin")).intValue();
+            String originName = originCode == 0 ? "REAL" : "DEMO_BENCHMARK";
+            int txCount = extractTransactionCount((String) runRow.get("metrics_json"));
+
+            List<HybridRecommendationModel.MinedAssociationSignal> rules = new ArrayList<>();
+            jdbcTemplate.query(
+                    """
+                    SELECT antecedent_ids_json, consequent_ids_json, support, confidence, lift, occurrence_count
+                    FROM mining_association_rules
+                    WHERE run_id = ?
+                    ORDER BY lift DESC, confidence DESC
+                    """,
+                    rs -> {
+                        List<Long> ants = parseIdList(rs.getString("antecedent_ids_json"));
+                        List<Long> cons = parseIdList(rs.getString("consequent_ids_json"));
+                        if (!ants.isEmpty() && !cons.isEmpty()) {
+                            rules.add(new HybridRecommendationModel.MinedAssociationSignal(
+                                    ants,
+                                    cons,
+                                    rs.getDouble("support"),
+                                    rs.getDouble("confidence"),
+                                    rs.getDouble("lift"),
+                                    rs.getInt("occurrence_count")
+                            ));
+                        }
+                    },
+                    runId
+            );
+            return new ActiveMiningRulesSnapshot(rules, originName, txCount);
+        } catch (Exception e) {
+            log.debug("Chưa đọc được mining_association_rules: {}", e.getMessage());
+            return new ActiveMiningRulesSnapshot(List.of(), "NONE", 0);
+        }
+    }
+
+    public Map<Long, Set<Long>> loadRealCompletedOrderBaskets(long demoSeedMaxOrderId) {
         Map<Long, Set<Long>> baskets = new LinkedHashMap<>();
         jdbcTemplate.query(
                 """
                 SELECT o.id AS order_id, oi.product_id
                 FROM orders o
                 JOIN order_items oi ON oi.order_id = o.id
-                WHERE o.status = 4
+                WHERE o.status = 4 AND o.id > ?
                 """,
                 rs -> {
-                    long orderId = rs.getLong("order_id");
-                    long productId = rs.getLong("product_id");
-                    baskets.computeIfAbsent(orderId, k -> new HashSet<>()).add(productId);
-                }
+                    baskets.computeIfAbsent(rs.getLong("order_id"), k -> new HashSet<>())
+                            .add(rs.getLong("product_id"));
+                },
+                demoSeedMaxOrderId
         );
         return baskets;
     }
 
-    /**
-     * Đếm số lượng khách hàng đã có ít nhất 1 tương tác (mua hàng, giỏ hàng, yêu thích hoặc đánh giá).
-     */
-    public int countWarmUsers() {
-        Integer count = jdbcTemplate.queryForObject(
-                """
-                SELECT COUNT(DISTINCT uid) FROM (
-                    SELECT user_id AS uid FROM orders WHERE status = 4
-                    UNION
-                    SELECT customer_id AS uid FROM product_favorites
-                    UNION
-                    SELECT customer_id AS uid FROM carts WHERE quantity > 0
-                    UNION
-                    SELECT customer_id AS uid FROM product_reviews WHERE rating >= 4
-                ) t
-                """,
-                Integer.class
-        );
+    public int countWarmUsers(boolean excludeSeedOrders, long demoSeedMaxOrderId) {
+        String sql = excludeSeedOrders
+                ? """
+                  SELECT COUNT(DISTINCT uid) FROM (
+                      SELECT user_id AS uid FROM orders WHERE status = 4 AND id > ?
+                      UNION
+                      SELECT customer_id AS uid FROM product_favorites
+                      UNION
+                      SELECT customer_id AS uid FROM carts WHERE quantity > 0
+                  ) t
+                  """
+                : """
+                  SELECT COUNT(DISTINCT uid) FROM (
+                      SELECT user_id AS uid FROM orders WHERE status = 4
+                      UNION
+                      SELECT customer_id AS uid FROM product_favorites
+                      UNION
+                      SELECT customer_id AS uid FROM carts WHERE quantity > 0
+                      UNION
+                      SELECT customer_id AS uid FROM product_reviews WHERE rating >= 4
+                  ) t
+                  """;
+
+        Integer count = excludeSeedOrders
+                ? jdbcTemplate.queryForObject(sql, Integer.class, demoSeedMaxOrderId)
+                : jdbcTemplate.queryForObject(sql, Integer.class);
         return count != null ? count : 0;
     }
 
-    /**
-     * Nạp hồ sơ tương tác có trọng số cho một khách hàng cụ thể:
-     * - Đã mua thành công (status = 4): +3.0
-     * - Đang có trong giỏ hàng:         +2.0
-     * - Yêu thích (favorites):          +1.5
-     * - Đánh giá tích cực (>= 4 sao):   +1.0
-     */
-    public UserInteractionProfile loadUserInteractionProfile(Long userId) {
+    public List<Long> loadActiveCartProductIds(Long userId) {
+        List<Long> ids = new ArrayList<>();
+        jdbcTemplate.query(
+                """
+                SELECT ci.product_id
+                FROM carts c
+                JOIN cart_items ci ON ci.cart_id = c.id
+                WHERE c.customer_id = ?
+                ORDER BY ci.id ASC
+                """,
+                rs -> {
+                    ids.add(rs.getLong("product_id"));
+                },
+                userId
+        );
+        return ids;
+    }
+
+    public UserInteractionProfile loadUserInteractionProfile(Long userId, boolean excludeSeedOrders, long demoSeedMaxOrderId) {
+        return loadUserInteractionProfile(userId, excludeSeedOrders, demoSeedMaxOrderId, 30200L);
+    }
+
+    public UserInteractionProfile loadUserInteractionProfile(
+            Long userId,
+            boolean excludeSeedOrders,
+            long demoSeedMaxOrderId,
+            long demoSeedMaxReviewId
+    ) {
         Map<Long, Double> weights = new HashMap<>();
         Set<Long> purchasedProductIds = new HashSet<>();
 
         // 1. Đã mua thành công
-        jdbcTemplate.query(
-                """
-                SELECT DISTINCT oi.product_id
-                FROM orders o
-                JOIN order_items oi ON oi.order_id = o.id
-                WHERE o.user_id = ? AND o.status = 4
-                """,
-                rs -> {
-                    long pid = rs.getLong("product_id");
-                    purchasedProductIds.add(pid);
-                    weights.merge(pid, 3.0, Double::sum);
-                },
-                userId
-        );
+        if (excludeSeedOrders) {
+            jdbcTemplate.query(
+                    """
+                    SELECT DISTINCT oi.product_id
+                    FROM orders o
+                    JOIN order_items oi ON oi.order_id = o.id
+                    WHERE o.user_id = ? AND o.status = 4 AND o.id > ?
+                    """,
+                    rs -> {
+                        long pid = rs.getLong("product_id");
+                        purchasedProductIds.add(pid);
+                        weights.merge(pid, 3.0, Double::sum);
+                    },
+                    userId, demoSeedMaxOrderId
+            );
+        } else {
+            jdbcTemplate.query(
+                    """
+                    SELECT DISTINCT oi.product_id
+                    FROM orders o
+                    JOIN order_items oi ON oi.order_id = o.id
+                    WHERE o.user_id = ? AND o.status = 4
+                    """,
+                    rs -> {
+                        long pid = rs.getLong("product_id");
+                        purchasedProductIds.add(pid);
+                        weights.merge(pid, 3.0, Double::sum);
+                    },
+                    userId
+            );
+        }
 
-        // 2. Đang có trong giỏ hàng
+        // 2. Giỏ hàng hiện tại (luôn là tín hiệu ngữ cảnh trực tiếp)
         jdbcTemplate.query(
                 """
                 SELECT ci.product_id
@@ -269,24 +427,63 @@ public class RecommendationDataRepository {
         );
 
         // 4. Đánh giá tích cực (>= 4 sao)
-        jdbcTemplate.query(
-                """
-                SELECT product_id
-                FROM product_reviews
-                WHERE customer_id = ? AND rating >= 4
-                """,
-                rs -> {
-                    weights.merge(rs.getLong("product_id"), 1.0, Double::sum);
-                },
-                userId
-        );
+        if (excludeSeedOrders) {
+            jdbcTemplate.query(
+                    """
+                    SELECT product_id
+                    FROM product_reviews
+                    WHERE customer_id = ? AND rating >= 4 AND id > ?
+                    """,
+                    rs -> {
+                        weights.merge(rs.getLong("product_id"), 1.0, Double::sum);
+                    },
+                    userId, demoSeedMaxReviewId
+            );
+        } else {
+            jdbcTemplate.query(
+                    """
+                    SELECT product_id
+                    FROM product_reviews
+                    WHERE customer_id = ? AND rating >= 4
+                    """,
+                    rs -> {
+                        weights.merge(rs.getLong("product_id"), 1.0, Double::sum);
+                    },
+                    userId
+            );
+        }
 
         return new UserInteractionProfile(weights, purchasedProductIds);
     }
 
+    private List<Long> parseIdList(String json) {
+        if (json == null || json.isBlank()) return List.of();
+        try {
+            return objectMapper.readValue(json, new TypeReference<>() {});
+        } catch (Exception e) {
+            return List.of();
+        }
+    }
+
+    private int extractTransactionCount(String metricsJson) {
+        if (metricsJson == null || metricsJson.isBlank()) return 0;
+        try {
+            Map<String, Object> m = objectMapper.readValue(metricsJson, new TypeReference<>() {});
+            Object tx = m.get("transactionCount");
+            return tx instanceof Number n ? n.intValue() : 0;
+        } catch (Exception e) {
+            return 0;
+        }
+    }
+
+    public record ActiveMiningRulesSnapshot(
+            List<HybridRecommendationModel.MinedAssociationSignal> rules,
+            String dataOrigin,
+            int transactionCount
+    ) {}
+
     public record UserInteractionProfile(
             Map<Long, Double> interactionWeights,
             Set<Long> purchasedProductIds
-    ) {
-    }
+    ) {}
 }

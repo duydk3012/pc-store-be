@@ -84,7 +84,7 @@ public class OrderController {
             description = "Khách hàng đặt hàng trực tuyến hoặc Admin/Nhân viên bán hàng tạo đơn bán tại quầy / hộ khách.")
     public ResponseEntity<OrderResponse> createOrder(@Valid @RequestBody OrderCreateRequest req) {
         return ResponseEntity.status(HttpStatus.CREATED)
-                .body(orderService.createOrder(req, SecurityUtils.getCurrentUserId(), SecurityUtils.isStaffOrAdmin()));
+                .body(orderService.createOrder(req, SecurityUtils.getCurrentUserId(), canCreateStaffOrder()));
     }
 
     @PatchMapping("/{id}/status")
@@ -94,7 +94,7 @@ public class OrderController {
             @Parameter(description = "ID đơn hàng") @PathVariable Long id,
             @Valid @RequestBody OrderStatusUpdateRequest req
     ) {
-        return ResponseEntity.ok(orderService.updateStatus(id, req.getStatus(), SecurityUtils.getCurrentUserId(), SecurityUtils.isStaffOrAdmin()));
+        return ResponseEntity.ok(orderService.updateStatus(id, req.getStatus(), SecurityUtils.getCurrentUserId(), canManageOrderStatus()));
     }
 
     @PostMapping("/{id}/assign-serials")
@@ -122,7 +122,7 @@ public class OrderController {
     public ResponseEntity<OrderResponse> completeOrder(
             @Parameter(description = "ID đơn hàng") @PathVariable Long id
     ) {
-        return ResponseEntity.ok(orderService.updateStatus(id, OrderStatus.COMPLETED, SecurityUtils.getCurrentUserId(), SecurityUtils.isStaffOrAdmin()));
+        return ResponseEntity.ok(orderService.updateStatus(id, OrderStatus.COMPLETED, SecurityUtils.getCurrentUserId(), canCompleteOrderAsStaff()));
     }
 
     @DeleteMapping("/{id}")
@@ -131,7 +131,25 @@ public class OrderController {
     public ResponseEntity<Void> deleteOrder(
             @Parameter(description = "ID đơn hàng cần xóa") @PathVariable Long id
     ) {
-        orderService.deleteOrder(id, SecurityUtils.isStaffOrAdmin());
+        orderService.deleteOrder(id, canDeleteOrder());
         return ResponseEntity.noContent().build();
+    }
+
+    private boolean canCreateStaffOrder() {
+        return SecurityUtils.hasRole("ADMIN") || SecurityUtils.hasRole("STAFF_SALES");
+    }
+
+    private boolean canManageOrderStatus() {
+        return SecurityUtils.hasRole("ADMIN")
+                || SecurityUtils.hasRole("MANAGER")
+                || SecurityUtils.hasRole("STAFF_SALES");
+    }
+
+    private boolean canCompleteOrderAsStaff() {
+        return canManageOrderStatus() || SecurityUtils.hasRole("STAFF_WAREHOUSE");
+    }
+
+    private boolean canDeleteOrder() {
+        return SecurityUtils.hasRole("ADMIN") || SecurityUtils.hasRole("MANAGER");
     }
 }

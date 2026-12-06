@@ -68,3 +68,14 @@ app:
   cleanup:
     enabled: true
     refresh-token-cron: "0 0 3 * * *"   # giây phút giờ ngày tháng thứ
+  mining:
+    schedule-enabled: ${MINING_SCHEDULE_ENABLED:true}
+    cron: "0 0 2 * * *"                 # chạy batch mining định kỳ lúc 02:00 sáng
+    demo-seed-max-order-id: ${MINING_DEMO_SEED_MAX_ORDER_ID:35002}
+    demo-seed-max-review-id: ${MINING_DEMO_SEED_MAX_REVIEW_ID:30200}
+    min-cluster-price-vnd: ${MINING_MIN_CLUSTER_PRICE_VND:50000}
+    min-real-orders: 50
+    min-real-customers: 20
+  recommendation:
+    exclude-seed-orders: ${RCM_EXCLUDE_SEED_ORDERS:true}
+    use-demo-mining-rules: ${RCM_USE_DEMO_MINING_RULES:false}

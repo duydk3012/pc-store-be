@@ -215,7 +215,7 @@ public class TaxExcelExportService {
             createCell(rHead2, 0, "STT", headerStyle);
             createCell(rHead2, 1, "Số hóa đơn", headerStyle);
             createCell(rHead2, 2, "Ngày phát hành", headerStyle);
-            createCell(rHead2, 3, "Mã đơn hàng", headerStyle);
+            createCell(rHead2, 3, "Mã đơn / Phiếu BH", headerStyle);
             createCell(rHead2, 4, "Tên khách hàng", headerStyle);
             createCell(rHead2, 5, "Số điện thoại", headerStyle);
             createCell(rHead2, 6, "Tổng tiền hàng (VNĐ)", headerStyle);

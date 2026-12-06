@@ -7,7 +7,20 @@ public record TechnicalHandlingUpdateRequest(
         String technicianName,
         String inspectionNotes,
         String faultType,
+        String resolutionType,
         String solution,
+        Boolean autoCreateExchangePart,
         WarrantyRequestStatus status
-) {}
+) {
+    public TechnicalHandlingUpdateRequest(
+            Long technicianId,
+            String technicianName,
+            String inspectionNotes,
+            String faultType,
+            String solution,
+            WarrantyRequestStatus status
+    ) {
+        this(technicianId, technicianName, inspectionNotes, faultType, null, solution, null, status);
+    }
+}
 

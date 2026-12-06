@@ -18,26 +18,56 @@ public interface AnalyticsProductRepository extends JpaRepository<Product, Long>
             p.code AS productCode,
             p.name AS productName,
             COALESCE((SELECT c.name FROM categories c JOIN category_products cp ON c.id = cp.category_id WHERE cp.product_id = p.id LIMIT 1), 'Chưa phân loại') AS categoryName,
-            COALESCE(SUM(oi.quantity), 0) AS qtySold,
-            COALESCE(SUM(oi.subtotal), 0) AS revenue,
-            COALESCE(SUM(cogs_table.cost), 0) AS cogs,
-            (COALESCE(SUM(oi.subtotal), 0) - COALESCE(SUM(cogs_table.cost), 0)) AS grossProfit
+            COALESCE(SUM(sales.qty), 0) AS qtySold,
+            COALESCE(SUM(sales.rev), 0) AS revenue,
+            COALESCE(SUM(sales.cost), 0) AS cogs,
+            (COALESCE(SUM(sales.rev), 0) - COALESCE(SUM(sales.cost), 0)) AS grossProfit
         FROM products p
-        JOIN order_items oi ON p.id = oi.product_id
-        JOIN orders o ON oi.order_id = o.id
-        JOIN invoices i ON i.order_id = o.id
-        LEFT JOIN (
+        JOIN (
             SELECT 
-                ois.order_item_id,
-                SUM(ri.actual_unit_cost) AS cost
-            FROM order_item_serial ois
-            JOIN product_serials ps ON ois.product_serial_id = ps.id
-            JOIN receipt_items ri ON ps.receipt_item_id = ri.id
-            GROUP BY ois.order_item_id
-        ) cogs_table ON cogs_table.order_item_id = oi.id
-        WHERE i.status = 2 
-          AND i.invoice_date >= :fromTime 
-          AND i.invoice_date <= :toTime
+                oi.product_id AS product_id,
+                oi.quantity AS qty,
+                oi.subtotal AS rev,
+                COALESCE(cogs_table.cost, 0) AS cost
+            FROM order_items oi
+            JOIN orders o ON oi.order_id = o.id
+            JOIN invoices i ON i.order_id = o.id
+            LEFT JOIN (
+                SELECT 
+                    ois.order_item_id,
+                    SUM(ri.actual_unit_cost) AS cost
+                FROM order_item_serial ois
+                JOIN product_serials ps ON ois.product_serial_id = ps.id
+                JOIN receipt_items ri ON ps.receipt_item_id = ri.id
+                GROUP BY ois.order_item_id
+            ) cogs_table ON cogs_table.order_item_id = oi.id
+            WHERE i.status = 2 
+              AND i.invoice_date >= :fromTime 
+              AND i.invoice_date <= :toTime
+            UNION ALL
+            SELECT 
+                wp.product_id AS product_id,
+                wp.quantity AS qty,
+                (wp.unit_cost * wp.quantity) AS rev,
+                COALESCE(wr_cogs_table.cost, 0) AS cost
+            FROM warranty_parts wp
+            JOIN warranty_request wr ON wp.warranty_request_id = wr.id
+            JOIN invoices i ON i.warranty_request_id = wr.id
+            LEFT JOIN (
+                SELECT 
+                    wps.warranty_part_id,
+                    SUM(ri.actual_unit_cost) AS cost
+                FROM warranty_part_serial wps
+                JOIN product_serials ps ON wps.product_serial_id = ps.id
+                JOIN receipt_items ri ON ps.receipt_item_id = ri.id
+                GROUP BY wps.warranty_part_id
+            ) wr_cogs_table ON wr_cogs_table.warranty_part_id = wp.id
+            WHERE wp.status = 2 
+              AND wp.product_id IS NOT NULL
+              AND i.status = 2 
+              AND i.invoice_date >= :fromTime 
+              AND i.invoice_date <= :toTime
+        ) sales ON p.id = sales.product_id
         GROUP BY p.id, p.code, p.name
         ORDER BY qtySold DESC
         LIMIT :limit
@@ -50,26 +80,56 @@ public interface AnalyticsProductRepository extends JpaRepository<Product, Long>
             p.code AS productCode,
             p.name AS productName,
             COALESCE((SELECT c.name FROM categories c JOIN category_products cp ON c.id = cp.category_id WHERE cp.product_id = p.id LIMIT 1), 'Chưa phân loại') AS categoryName,
-            COALESCE(SUM(oi.quantity), 0) AS qtySold,
-            COALESCE(SUM(oi.subtotal), 0) AS revenue,
-            COALESCE(SUM(cogs_table.cost), 0) AS cogs,
-            (COALESCE(SUM(oi.subtotal), 0) - COALESCE(SUM(cogs_table.cost), 0)) AS grossProfit
+            COALESCE(SUM(sales.qty), 0) AS qtySold,
+            COALESCE(SUM(sales.rev), 0) AS revenue,
+            COALESCE(SUM(sales.cost), 0) AS cogs,
+            (COALESCE(SUM(sales.rev), 0) - COALESCE(SUM(sales.cost), 0)) AS grossProfit
         FROM products p
-        JOIN order_items oi ON p.id = oi.product_id
-        JOIN orders o ON oi.order_id = o.id
-        JOIN invoices i ON i.order_id = o.id
-        LEFT JOIN (
+        JOIN (
             SELECT 
-                ois.order_item_id,
-                SUM(ri.actual_unit_cost) AS cost
-            FROM order_item_serial ois
-            JOIN product_serials ps ON ois.product_serial_id = ps.id
-            JOIN receipt_items ri ON ps.receipt_item_id = ri.id
-            GROUP BY ois.order_item_id
-        ) cogs_table ON cogs_table.order_item_id = oi.id
-        WHERE i.status = 2 
-          AND i.invoice_date >= :fromTime 
-          AND i.invoice_date <= :toTime
+                oi.product_id AS product_id,
+                oi.quantity AS qty,
+                oi.subtotal AS rev,
+                COALESCE(cogs_table.cost, 0) AS cost
+            FROM order_items oi
+            JOIN orders o ON oi.order_id = o.id
+            JOIN invoices i ON i.order_id = o.id
+            LEFT JOIN (
+                SELECT 
+                    ois.order_item_id,
+                    SUM(ri.actual_unit_cost) AS cost
+                FROM order_item_serial ois
+                JOIN product_serials ps ON ois.product_serial_id = ps.id
+                JOIN receipt_items ri ON ps.receipt_item_id = ri.id
+                GROUP BY ois.order_item_id
+            ) cogs_table ON cogs_table.order_item_id = oi.id
+            WHERE i.status = 2 
+              AND i.invoice_date >= :fromTime 
+              AND i.invoice_date <= :toTime
+            UNION ALL
+            SELECT 
+                wp.product_id AS product_id,
+                wp.quantity AS qty,
+                (wp.unit_cost * wp.quantity) AS rev,
+                COALESCE(wr_cogs_table.cost, 0) AS cost
+            FROM warranty_parts wp
+            JOIN warranty_request wr ON wp.warranty_request_id = wr.id
+            JOIN invoices i ON i.warranty_request_id = wr.id
+            LEFT JOIN (
+                SELECT 
+                    wps.warranty_part_id,
+                    SUM(ri.actual_unit_cost) AS cost
+                FROM warranty_part_serial wps
+                JOIN product_serials ps ON wps.product_serial_id = ps.id
+                JOIN receipt_items ri ON ps.receipt_item_id = ri.id
+                GROUP BY wps.warranty_part_id
+            ) wr_cogs_table ON wr_cogs_table.warranty_part_id = wp.id
+            WHERE wp.status = 2 
+              AND wp.product_id IS NOT NULL
+              AND i.status = 2 
+              AND i.invoice_date >= :fromTime 
+              AND i.invoice_date <= :toTime
+        ) sales ON p.id = sales.product_id
         GROUP BY p.id, p.code, p.name
         ORDER BY grossProfit DESC
         LIMIT :limit
@@ -83,11 +143,10 @@ public interface AnalyticsProductRepository extends JpaRepository<Product, Long>
             p.name AS productName,
             COALESCE((SELECT c.name FROM categories c JOIN category_products cp ON c.id = cp.category_id WHERE cp.product_id = p.id LIMIT 1), 'Chưa phân loại') AS categoryName,
             COALESCE((SELECT b.name FROM brands b WHERE b.id = p.brand_id), 'Chưa rõ') AS brandName,
-            COALESCE(SUM(CASE WHEN i.id IS NOT NULL THEN oi.quantity ELSE 0 END), 0) AS qtySold,
-            COALESCE(SUM(CASE WHEN i.id IS NOT NULL THEN oi.subtotal ELSE 0 END), 0) AS revenue,
-            COALESCE(SUM(CASE WHEN i.id IS NOT NULL THEN cogs_table.cost ELSE 0 END), 0) AS cogs,
-            (COALESCE(SUM(CASE WHEN i.id IS NOT NULL THEN oi.subtotal ELSE 0 END), 0)
-             - COALESCE(SUM(CASE WHEN i.id IS NOT NULL THEN cogs_table.cost ELSE 0 END), 0)) AS grossProfit,
+            COALESCE(SUM(sales.qty), 0) AS qtySold,
+            COALESCE(SUM(sales.rev), 0) AS revenue,
+            COALESCE(SUM(sales.cost), 0) AS cogs,
+            (COALESCE(SUM(sales.rev), 0) - COALESCE(SUM(sales.cost), 0)) AS grossProfit,
             (
                 SELECT COUNT(ps.id)
                 FROM product_serials ps
@@ -102,18 +161,51 @@ public interface AnalyticsProductRepository extends JpaRepository<Product, Long>
                 WHERE ps.product_id = p.id
             ) AS warrantyCount
         FROM products p
-        LEFT JOIN order_items oi ON p.id = oi.product_id
-        LEFT JOIN orders o ON oi.order_id = o.id
-        LEFT JOIN invoices i ON i.order_id = o.id AND i.status = 2 AND i.invoice_date >= :fromTime AND i.invoice_date <= :toTime
         LEFT JOIN (
             SELECT 
-                ois.order_item_id,
-                SUM(ri.actual_unit_cost) AS cost
-            FROM order_item_serial ois
-            JOIN product_serials ps ON ois.product_serial_id = ps.id
-            JOIN receipt_items ri ON ps.receipt_item_id = ri.id
-            GROUP BY ois.order_item_id
-        ) cogs_table ON cogs_table.order_item_id = oi.id
+                oi.product_id AS product_id,
+                oi.quantity AS qty,
+                oi.subtotal AS rev,
+                COALESCE(cogs_table.cost, 0) AS cost
+            FROM order_items oi
+            JOIN orders o ON oi.order_id = o.id
+            JOIN invoices i ON i.order_id = o.id
+            LEFT JOIN (
+                SELECT 
+                    ois.order_item_id,
+                    SUM(ri.actual_unit_cost) AS cost
+                FROM order_item_serial ois
+                JOIN product_serials ps ON ois.product_serial_id = ps.id
+                JOIN receipt_items ri ON ps.receipt_item_id = ri.id
+                GROUP BY ois.order_item_id
+            ) cogs_table ON cogs_table.order_item_id = oi.id
+            WHERE i.status = 2 
+              AND i.invoice_date >= :fromTime 
+              AND i.invoice_date <= :toTime
+            UNION ALL
+            SELECT 
+                wp.product_id AS product_id,
+                wp.quantity AS qty,
+                (wp.unit_cost * wp.quantity) AS rev,
+                COALESCE(wr_cogs_table.cost, 0) AS cost
+            FROM warranty_parts wp
+            JOIN warranty_request wr ON wp.warranty_request_id = wr.id
+            JOIN invoices i ON i.warranty_request_id = wr.id
+            LEFT JOIN (
+                SELECT 
+                    wps.warranty_part_id,
+                    SUM(ri.actual_unit_cost) AS cost
+                FROM warranty_part_serial wps
+                JOIN product_serials ps ON wps.product_serial_id = ps.id
+                JOIN receipt_items ri ON ps.receipt_item_id = ri.id
+                GROUP BY wps.warranty_part_id
+            ) wr_cogs_table ON wr_cogs_table.warranty_part_id = wp.id
+            WHERE wp.status = 2 
+              AND wp.product_id IS NOT NULL
+              AND i.status = 2 
+              AND i.invoice_date >= :fromTime 
+              AND i.invoice_date <= :toTime
+        ) sales ON p.id = sales.product_id
         WHERE p.is_deleted = 0
         GROUP BY p.id, p.code, p.name, p.brand_id
         ORDER BY revenue DESC

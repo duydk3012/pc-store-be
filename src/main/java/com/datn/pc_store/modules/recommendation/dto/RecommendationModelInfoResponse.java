@@ -29,10 +29,25 @@ public class RecommendationModelInfoResponse {
     @Schema(description = "Kích thước tập đặc trưng TF-IDF (terms + structured specs)", example = "1850")
     private int vocabularySize;
 
-    @Schema(description = "Số cặp sản phẩm có lịch sử mua kèm từ đơn hàng hoàn tất", example = "420")
+    @Schema(description = "Số cặp sản phẩm có tín hiệu mua kèm đang nạp (từ SPMF mining_association_rules hoặc đơn thật)", example = "120")
     private int coPurchasePairs;
 
-    @Schema(description = "Số khách hàng đã có tín hiệu tương tác", example = "29")
+    @Schema(description = "Số sản phẩm đã được gắn nhãn phân cụm từ SPMF Product Clustering", example = "469")
+    private int activeProductClusters;
+
+    @Schema(description = "Số luật kết hợp SPMF đang được pha trộn vào mô hình gợi ý", example = "0")
+    private int activeMiningRules;
+
+    @Schema(description = "Nguồn luật SPMF đang kích hoạt (NONE | REAL | DEMO_BENCHMARK)", example = "NONE")
+    private String miningRuleOrigin;
+
+    @Schema(description = "Trọng số pha trộn thích nghi alpha cho luật SPMF (0.0 khi ở chế độ Catalog-First)", example = "0.0")
+    private double adaptiveMiningAlpha;
+
+    @Schema(description = "Có đang tách bỏ đơn hàng seed demo khỏi luồng gợi ý hay không", example = "true")
+    private boolean excludeSeedOrders;
+
+    @Schema(description = "Số khách hàng đã có tín hiệu tương tác", example = "12")
     private int warmUsers;
 
     @Schema(description = "Thời điểm huấn luyện / cập nhật chỉ mục gần nhất")

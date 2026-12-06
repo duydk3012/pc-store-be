@@ -428,9 +428,10 @@ public class PurchaseReturnService {
             throw conflict("Chỉ có thể xóa phiếu hoàn trả khi ở trạng thái chờ xử lý (PENDING).");
         }
         Long currentUserId = SecurityUtils.getCurrentUserId();
+        boolean isAdminOrManager = SecurityUtils.hasRole("ADMIN") || SecurityUtils.hasRole("MANAGER");
         if (pr.getCreatedBy() != null && currentUserId != null
-                && !currentUserId.equals(pr.getCreatedBy()) && !SecurityUtils.hasRole("ADMIN")) {
-            throw new AccessDeniedException("Chỉ người tạo hoặc Quản trị viên mới có quyền xóa phiếu hoàn trả.");
+                && !currentUserId.equals(pr.getCreatedBy()) && !isAdminOrManager) {
+            throw new AccessDeniedException("Chỉ người tạo, Quản lý hoặc Quản trị viên mới có quyền xóa phiếu hoàn trả.");
         }
         // Hoàn nguyên trạng thái serial về DEFECTIVE trước khi xóa phiếu
         for (PurchaseReturnItem item : pr.getItems()) {

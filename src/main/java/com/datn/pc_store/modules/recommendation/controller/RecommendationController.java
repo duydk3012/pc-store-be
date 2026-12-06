@@ -54,6 +54,18 @@ public class RecommendationController {
         return ResponseEntity.ok(recommendationService.getBoughtTogetherProducts(productId, limit));
     }
 
+    @GetMapping("/api/recommendations/for-cart")
+    @Operation(
+            summary = "Gợi ý linh kiện & phụ kiện tương thích cho giỏ hàng hiện tại",
+            description = "Phân tích tất cả sản phẩm đang có trong giỏ hàng của khách đăng nhập, lọc cứng tương thích phần cứng (Socket, DDR, PSU) và đề xuất các danh mục còn thiếu để hoàn thiện bộ máy."
+    )
+    public ResponseEntity<List<RecommendedProductResponse>> getForCart(
+            @Parameter(description = "Số lượng sản phẩm tối đa (1..24, mặc định 6)") @RequestParam(required = false) Integer limit
+    ) {
+        Long currentUserId = SecurityUtils.requireCurrentUser().getId();
+        return ResponseEntity.ok(recommendationService.getCartRecommendations(currentUserId, limit));
+    }
+
     @GetMapping("/api/recommendations/for-you")
     @Operation(
             summary = "Gợi ý cá nhân hóa cho người dùng",

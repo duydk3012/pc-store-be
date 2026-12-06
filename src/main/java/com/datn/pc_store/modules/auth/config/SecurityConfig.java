@@ -1,6 +1,7 @@
 package com.datn.pc_store.modules.auth.config;
 
 import com.datn.pc_store.modules.auth.security.JwtAuthFilter;
+import jakarta.servlet.DispatcherType;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
@@ -43,8 +44,10 @@ public class SecurityConfig {
                 .cors(Customizer.withDefaults())
                 .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .exceptionHandling(e -> e
-                        .authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED)))
+                        .authenticationEntryPoint(new HttpStatusEntryPoint(HttpStatus.UNAUTHORIZED))
+                        .accessDeniedHandler((req, res, ex) -> res.setStatus(HttpStatus.FORBIDDEN.value())))
                 .authorizeHttpRequests(a -> a
+                        .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
                         // Public authentication and API documentation.
                         .requestMatchers("/api/auth/login", "/api/auth/register",
                                 "/api/auth/refresh", "/api/auth/logout",
@@ -65,20 +68,68 @@ public class SecurityConfig {
                         // Favorites belong to the signed-in customer and are private to that account.
                         .requestMatchers("/api/favorites", "/api/favorites/**").hasRole("CUSTOMER")
 
+                        // Cart-based recommendations require an authenticated user session.
+                        .requestMatchers(HttpMethod.GET, "/api/recommendations/for-cart").authenticated()
                         .requestMatchers(HttpMethod.GET, "/api/categories/**", "/api/brands/**", "/api/products/**", "/api/recommendations/**").permitAll()
 
-                        // Recommendation model diagnostics and manual index refresh for Admin and Manager
-                        .requestMatchers("/api/admin/recommendations", "/api/admin/recommendations/**")
+                        // Recommendation & SPMF Data Mining management for Admin and Manager
+                        .requestMatchers("/api/admin/recommendations", "/api/admin/recommendations/**",
+                                "/api/admin/mining", "/api/admin/mining/**")
                         .hasAnyRole("ADMIN", "MANAGER")
 
-                        // Warranty management for Admin, Manager, Tech, and Sales
-                        .requestMatchers("/api/admin/warranties/**", "/api/admin/warranty-requests/**",
-                                "/api/admin/warranty-parts/**", "/api/admin/warranty-policies/**")
+                        // Warranty policies: staff/manager can view; only Admin can modify.
+                        .requestMatchers(HttpMethod.GET, "/api/admin/warranty-policies", "/api/admin/warranty-policies/**")
+                        .hasAnyRole("ADMIN", "MANAGER", "STAFF_TECH", "STAFF_SALES", "STAFF_WAREHOUSE")
+                        .requestMatchers("/api/admin/warranty-policies", "/api/admin/warranty-policies/**")
+                        .hasRole("ADMIN")
+
+                        // Product warranties: internal staff can view; extend/void require Admin, Manager, or Tech.
+                        .requestMatchers(HttpMethod.GET, "/api/admin/warranties", "/api/admin/warranties/**")
+                        .hasAnyRole("ADMIN", "MANAGER", "STAFF_TECH", "STAFF_SALES", "STAFF_WAREHOUSE")
+                        .requestMatchers(HttpMethod.POST, "/api/admin/warranties/*/extend")
+                        .hasAnyRole("ADMIN", "MANAGER", "STAFF_TECH")
+                        .requestMatchers(HttpMethod.PATCH, "/api/admin/warranties/*/void")
+                        .hasAnyRole("ADMIN", "MANAGER", "STAFF_TECH")
+
+                        // Warranty requests, technical handling & replacement part serial assignment.
+                        .requestMatchers(HttpMethod.GET, "/api/admin/warranty-requests", "/api/admin/warranty-requests/**")
+                        .hasAnyRole("ADMIN", "MANAGER", "STAFF_TECH", "STAFF_SALES", "STAFF_WAREHOUSE")
+                        .requestMatchers(HttpMethod.POST, "/api/admin/warranty-requests")
+                        .hasAnyRole("ADMIN", "MANAGER", "STAFF_SALES", "STAFF_TECH")
+                        .requestMatchers(HttpMethod.PUT, "/api/admin/warranty-requests/*/technical")
+                        .hasAnyRole("ADMIN", "MANAGER", "STAFF_TECH")
+                        .requestMatchers(HttpMethod.POST, "/api/admin/warranty-requests/*/exchange")
                         .hasAnyRole("ADMIN", "MANAGER", "STAFF_TECH", "STAFF_SALES")
+                        .requestMatchers(HttpMethod.POST, "/api/admin/warranty-requests/*/parts")
+                        .hasAnyRole("ADMIN", "MANAGER", "STAFF_TECH")
+                        .requestMatchers(HttpMethod.PUT, "/api/admin/warranty-requests/*/parts/*/assign-serials")
+                        .hasAnyRole("ADMIN", "MANAGER", "STAFF_WAREHOUSE", "STAFF_TECH")
+                        .requestMatchers(HttpMethod.DELETE, "/api/admin/warranty-requests/*/parts/*/serials/*")
+                        .hasAnyRole("ADMIN", "MANAGER", "STAFF_WAREHOUSE", "STAFF_TECH")
+
+                        // Warranty spare parts: warehouse and tech manage part statuses; internal staff can view.
+                        .requestMatchers(HttpMethod.GET, "/api/admin/warranty-parts", "/api/admin/warranty-parts/**")
+                        .hasAnyRole("ADMIN", "MANAGER", "STAFF_WAREHOUSE", "STAFF_TECH", "STAFF_SALES")
+                        .requestMatchers(HttpMethod.PATCH, "/api/admin/warranty-parts/*/status")
+                        .hasAnyRole("ADMIN", "MANAGER", "STAFF_WAREHOUSE", "STAFF_TECH")
 
                         // System logs and audit trail for Admin and Manager
                         .requestMatchers("/api/admin/system-logs", "/api/admin/system-logs/**")
                         .hasAnyRole("ADMIN", "MANAGER")
+
+                        // User directory & customer creation for Sales/Manager/Tech (UserService restricts STAFF_SALES to CUSTOMER accounts; updates/deletes stay ADMIN-only).
+                        .requestMatchers(HttpMethod.GET, "/api/admin/users", "/api/admin/users/**")
+                        .hasAnyRole("ADMIN", "MANAGER", "STAFF_SALES", "STAFF_TECH")
+                        .requestMatchers(HttpMethod.POST, "/api/admin/users")
+                        .hasAnyRole("ADMIN", "STAFF_SALES")
+
+                        // Read-only master data lookups shared with staff roles (writes stay ADMIN-only).
+                        .requestMatchers(HttpMethod.GET,
+                                "/api/admin/products", "/api/admin/products/**",
+                                "/api/admin/categories", "/api/admin/categories/**",
+                                "/api/admin/brands", "/api/admin/brands/**",
+                                "/api/admin/suppliers", "/api/admin/suppliers/**")
+                        .hasAnyRole("ADMIN", "MANAGER", "STAFF_WAREHOUSE", "STAFF_SALES", "STAFF_TECH")
 
                         // Administrative catalog, users, suppliers and other admin endpoints.
                         .requestMatchers("/api/admin/**").hasRole("ADMIN")
@@ -89,10 +140,17 @@ public class SecurityConfig {
                         .requestMatchers("/api/purchase-orders", "/api/purchase-orders/**")
                         .hasAnyRole("ADMIN", "MANAGER")
 
-                        // Warehouse documents and deliveries.
+                        // Warehouse documents.
                         .requestMatchers("/api/goods-receipts", "/api/goods-receipts/**",
-                                "/api/purchase-returns", "/api/purchase-returns/**",
-                                "/api/deliveries", "/api/deliveries/**")
+                                "/api/purchase-returns", "/api/purchase-returns/**")
+                        .hasAnyRole("ADMIN", "MANAGER", "STAFF_WAREHOUSE")
+
+                        // Deliveries: Sales can view customer order deliveries and sync delivery status; warehouse creates & edits carrier metadata.
+                        .requestMatchers(HttpMethod.GET, "/api/deliveries", "/api/deliveries/**")
+                        .hasAnyRole("ADMIN", "MANAGER", "STAFF_WAREHOUSE", "STAFF_SALES")
+                        .requestMatchers(HttpMethod.PATCH, "/api/deliveries/*/status")
+                        .hasAnyRole("ADMIN", "MANAGER", "STAFF_WAREHOUSE", "STAFF_SALES")
+                        .requestMatchers("/api/deliveries", "/api/deliveries/**")
                         .hasAnyRole("ADMIN", "MANAGER", "STAFF_WAREHOUSE")
                         .requestMatchers("/api/product-serials", "/api/product-serials/**")
                         .hasAnyRole("ADMIN", "MANAGER", "STAFF_WAREHOUSE", "STAFF_TECH", "STAFF_SALES")
@@ -109,7 +167,7 @@ public class SecurityConfig {
                         // Warranty lookup and intake.
                         .requestMatchers("/api/warranties", "/api/warranties/**",
                                 "/api/warranty-requests", "/api/warranty-requests/**")
-                        .hasAnyRole("ADMIN", "MANAGER", "STAFF_SALES")
+                        .hasAnyRole("ADMIN", "MANAGER", "STAFF_SALES", "STAFF_TECH")
 
                         // Orders: serial assignment and carrier handover restricted to authorized staff.
                         // Order completion, creation, updates, and reads require authentication.

@@ -18,7 +18,7 @@ public interface AnalyticsRevenueRepository extends JpaRepository<Invoice, Long>
             DATE_FORMAT(i.invoice_date, '%d/%m') AS label,
             COALESCE(SUM(i.amount), 0) AS revenue,
             COUNT(DISTINCT i.id) AS orderCount,
-            COALESCE(SUM(cogs_table.cost), 0) AS cogs
+            COALESCE(SUM(COALESCE(cogs_table.cost, 0) + COALESCE(wr_cogs_table.cost, 0)), 0) AS cogs
         FROM invoices i
         LEFT JOIN (
             SELECT 
@@ -30,6 +30,17 @@ public interface AnalyticsRevenueRepository extends JpaRepository<Invoice, Long>
             JOIN receipt_items ri ON ps.receipt_item_id = ri.id
             GROUP BY oi.order_id
         ) cogs_table ON cogs_table.order_id = i.order_id
+        LEFT JOIN (
+            SELECT 
+                wp.warranty_request_id,
+                SUM(ri.actual_unit_cost) AS cost
+            FROM warranty_parts wp
+            JOIN warranty_part_serial wps ON wps.warranty_part_id = wp.id
+            JOIN product_serials ps ON wps.product_serial_id = ps.id
+            JOIN receipt_items ri ON ps.receipt_item_id = ri.id
+            WHERE wp.status = 2
+            GROUP BY wp.warranty_request_id
+        ) wr_cogs_table ON wr_cogs_table.warranty_request_id = i.warranty_request_id
         WHERE i.status = 2 
           AND i.invoice_date >= :fromTime 
           AND i.invoice_date <= :toTime
@@ -44,7 +55,7 @@ public interface AnalyticsRevenueRepository extends JpaRepository<Invoice, Long>
             DATE_FORMAT(i.invoice_date, '%m/%Y') AS label,
             COALESCE(SUM(i.amount), 0) AS revenue,
             COUNT(DISTINCT i.id) AS orderCount,
-            COALESCE(SUM(cogs_table.cost), 0) AS cogs
+            COALESCE(SUM(COALESCE(cogs_table.cost, 0) + COALESCE(wr_cogs_table.cost, 0)), 0) AS cogs
         FROM invoices i
         LEFT JOIN (
             SELECT 
@@ -56,6 +67,17 @@ public interface AnalyticsRevenueRepository extends JpaRepository<Invoice, Long>
             JOIN receipt_items ri ON ps.receipt_item_id = ri.id
             GROUP BY oi.order_id
         ) cogs_table ON cogs_table.order_id = i.order_id
+        LEFT JOIN (
+            SELECT 
+                wp.warranty_request_id,
+                SUM(ri.actual_unit_cost) AS cost
+            FROM warranty_parts wp
+            JOIN warranty_part_serial wps ON wps.warranty_part_id = wp.id
+            JOIN product_serials ps ON wps.product_serial_id = ps.id
+            JOIN receipt_items ri ON ps.receipt_item_id = ri.id
+            WHERE wp.status = 2
+            GROUP BY wp.warranty_request_id
+        ) wr_cogs_table ON wr_cogs_table.warranty_request_id = i.warranty_request_id
         WHERE i.status = 2 
           AND i.invoice_date >= :fromTime 
           AND i.invoice_date <= :toTime
@@ -68,15 +90,23 @@ public interface AnalyticsRevenueRepository extends JpaRepository<Invoice, Long>
         SELECT 
             b.id AS brandId,
             b.name AS brandName,
-            COALESCE(SUM(oi.subtotal), 0) AS revenue
+            COALESCE(SUM(sales.revenue), 0) AS revenue
         FROM brands b
         JOIN products p ON b.id = p.brand_id
-        JOIN order_items oi ON p.id = oi.product_id
-        JOIN orders o ON oi.order_id = o.id
-        JOIN invoices i ON i.order_id = o.id
-        WHERE i.status = 2 
-          AND i.invoice_date >= :fromTime 
-          AND i.invoice_date <= :toTime
+        JOIN (
+            SELECT oi.product_id AS product_id, oi.subtotal AS revenue
+            FROM order_items oi
+            JOIN orders o ON oi.order_id = o.id
+            JOIN invoices i ON i.order_id = o.id
+            WHERE i.status = 2 AND i.invoice_date >= :fromTime AND i.invoice_date <= :toTime
+            UNION ALL
+            SELECT wp.product_id AS product_id, (wp.unit_cost * wp.quantity) AS revenue
+            FROM warranty_parts wp
+            JOIN warranty_request wr ON wp.warranty_request_id = wr.id
+            JOIN invoices i ON i.warranty_request_id = wr.id
+            WHERE wp.status = 2 AND wp.product_id IS NOT NULL
+              AND i.status = 2 AND i.invoice_date >= :fromTime AND i.invoice_date <= :toTime
+        ) sales ON p.id = sales.product_id
         GROUP BY b.id, b.name
         ORDER BY revenue DESC
         LIMIT :limit

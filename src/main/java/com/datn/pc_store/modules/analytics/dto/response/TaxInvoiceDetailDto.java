@@ -49,4 +49,13 @@ public class TaxInvoiceDetailDto {
 
     @Schema(description = "Trạng thái hóa đơn")
     private InvoiceStatus status;
+
+    @Schema(description = "Nguồn hóa đơn (ORDER hoặc WARRANTY)", example = "ORDER")
+    private String sourceType;
+
+    @Schema(description = "ID đơn hàng nếu là hóa đơn bán hàng")
+    private Long orderId;
+
+    @Schema(description = "ID phiếu bảo hành nếu là hóa đơn dịch vụ bảo hành")
+    private Long warrantyRequestId;
 }

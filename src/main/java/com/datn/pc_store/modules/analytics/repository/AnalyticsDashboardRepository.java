@@ -19,23 +19,39 @@ public interface AnalyticsDashboardRepository extends JpaRepository<Invoice, Lon
     long countPaidInvoicesBetween(@Param("fromTime") Instant fromTime, @Param("toTime") Instant toTime);
 
     @Query(value = """
-        SELECT COALESCE(SUM(oi.quantity), 0)
-        FROM order_items oi
-        JOIN orders o ON oi.order_id = o.id
-        JOIN invoices i ON i.order_id = o.id
-        WHERE i.status = 2 AND i.invoice_date >= :fromTime AND i.invoice_date <= :toTime
+        SELECT
+            (SELECT COALESCE(SUM(oi.quantity), 0)
+             FROM order_items oi
+             JOIN orders o ON oi.order_id = o.id
+             JOIN invoices i ON i.order_id = o.id
+             WHERE i.status = 2 AND i.invoice_date >= :fromTime AND i.invoice_date <= :toTime)
+          + (SELECT COALESCE(SUM(wp.quantity), 0)
+             FROM warranty_parts wp
+             JOIN warranty_request wr ON wp.warranty_request_id = wr.id
+             JOIN invoices i ON i.warranty_request_id = wr.id
+             WHERE wp.status = 2 AND wp.product_id IS NOT NULL
+               AND i.status = 2 AND i.invoice_date >= :fromTime AND i.invoice_date <= :toTime)
         """, nativeQuery = true)
     long sumProductsSoldBetween(@Param("fromTime") Instant fromTime, @Param("toTime") Instant toTime);
 
     @Query(value = """
-        SELECT COALESCE(SUM(ri.actual_unit_cost), 0)
-        FROM invoices i
-        JOIN orders o ON i.order_id = o.id
-        JOIN order_items oi ON oi.order_id = o.id
-        JOIN order_item_serial ois ON ois.order_item_id = oi.id
-        JOIN product_serials ps ON ois.product_serial_id = ps.id
-        JOIN receipt_items ri ON ps.receipt_item_id = ri.id
-        WHERE i.status = 2 AND i.invoice_date >= :fromTime AND i.invoice_date <= :toTime
+        SELECT
+            (SELECT COALESCE(SUM(ri.actual_unit_cost), 0)
+             FROM invoices i
+             JOIN orders o ON i.order_id = o.id
+             JOIN order_items oi ON oi.order_id = o.id
+             JOIN order_item_serial ois ON ois.order_item_id = oi.id
+             JOIN product_serials ps ON ois.product_serial_id = ps.id
+             JOIN receipt_items ri ON ps.receipt_item_id = ri.id
+             WHERE i.status = 2 AND i.invoice_date >= :fromTime AND i.invoice_date <= :toTime)
+          + (SELECT COALESCE(SUM(ri.actual_unit_cost), 0)
+             FROM invoices i
+             JOIN warranty_request wr ON i.warranty_request_id = wr.id
+             JOIN warranty_parts wp ON wp.warranty_request_id = wr.id AND wp.status = 2
+             JOIN warranty_part_serial wps ON wps.warranty_part_id = wp.id
+             JOIN product_serials ps ON wps.product_serial_id = ps.id
+             JOIN receipt_items ri ON ps.receipt_item_id = ri.id
+             WHERE i.status = 2 AND i.invoice_date >= :fromTime AND i.invoice_date <= :toTime)
         """, nativeQuery = true)
     long sumCogsBetween(@Param("fromTime") Instant fromTime, @Param("toTime") Instant toTime);
 
@@ -81,13 +97,23 @@ public interface AnalyticsDashboardRepository extends JpaRepository<Invoice, Lon
         SELECT 
             c.id AS categoryId,
             c.name AS categoryName,
-            COALESCE(SUM(oi.subtotal), 0) AS revenue
+            COALESCE(SUM(sales.revenue), 0) AS revenue
         FROM categories c
         JOIN category_products cp ON c.id = cp.category_id
-        JOIN order_items oi ON cp.product_id = oi.product_id
-        JOIN orders o ON oi.order_id = o.id
-        JOIN invoices i ON i.order_id = o.id
-        WHERE i.status = 2 AND i.invoice_date >= :fromTime AND i.invoice_date <= :toTime
+        JOIN (
+            SELECT oi.product_id AS product_id, oi.subtotal AS revenue
+            FROM order_items oi
+            JOIN orders o ON oi.order_id = o.id
+            JOIN invoices i ON i.order_id = o.id
+            WHERE i.status = 2 AND i.invoice_date >= :fromTime AND i.invoice_date <= :toTime
+            UNION ALL
+            SELECT wp.product_id AS product_id, (wp.unit_cost * wp.quantity) AS revenue
+            FROM warranty_parts wp
+            JOIN warranty_request wr ON wp.warranty_request_id = wr.id
+            JOIN invoices i ON i.warranty_request_id = wr.id
+            WHERE wp.status = 2 AND wp.product_id IS NOT NULL
+              AND i.status = 2 AND i.invoice_date >= :fromTime AND i.invoice_date <= :toTime
+        ) sales ON cp.product_id = sales.product_id
         GROUP BY c.id, c.name
         ORDER BY revenue DESC
         LIMIT :limit

@@ -2,6 +2,7 @@ package com.datn.pc_store.modules.order.entity;
 
 import com.datn.pc_store.common.entity.BaseEntity;
 import com.datn.pc_store.modules.order.enums.InvoiceStatus;
+import com.datn.pc_store.modules.warranty.entity.WarrantyRequest;
 import jakarta.persistence.*;
 import lombok.*;
 
@@ -22,12 +23,19 @@ public class Invoice extends BaseEntity {
     @Column(nullable = false, unique = true, length = 50)
     private String code;
 
-    @Column(name = "order_id", nullable = false)
+    @Column(name = "order_id")
     private Long orderId;
 
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "order_id", insertable = false, updatable = false)
     private Order order;
+
+    @Column(name = "warranty_request_id")
+    private Long warrantyRequestId;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "warranty_request_id", insertable = false, updatable = false)
+    private WarrantyRequest warrantyRequest;
 
     @Column(name = "invoice_date", nullable = false)
     private Instant invoiceDate;

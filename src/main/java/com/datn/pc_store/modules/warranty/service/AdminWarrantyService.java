@@ -9,15 +9,22 @@ import com.datn.pc_store.modules.category.repository.CategoryRepository;
 import com.datn.pc_store.modules.goodsreceipt.entity.ProductSerial;
 import com.datn.pc_store.modules.goodsreceipt.enums.ProductSerialStatus;
 import com.datn.pc_store.modules.goodsreceipt.repository.ProductSerialRepository;
+import com.datn.pc_store.modules.order.entity.Invoice;
+import com.datn.pc_store.modules.order.entity.Order;
 import com.datn.pc_store.modules.order.entity.OrderItem;
 import com.datn.pc_store.modules.order.entity.OrderItemSerial;
+import com.datn.pc_store.modules.order.enums.InvoiceStatus;
+import com.datn.pc_store.modules.order.enums.OrderStatus;
+import com.datn.pc_store.modules.order.repository.InvoiceRepository;
 import com.datn.pc_store.modules.order.repository.OrderItemRepository;
 import com.datn.pc_store.modules.order.repository.OrderItemSerialRepository;
 import com.datn.pc_store.modules.order.repository.OrderRepository;
+import com.datn.pc_store.modules.order.service.InvoiceService;
 import com.datn.pc_store.modules.product.entity.Product;
 import com.datn.pc_store.modules.product.entity.ProductCategory;
 import com.datn.pc_store.modules.product.repository.ProductCategoryRepository;
 import com.datn.pc_store.modules.product.repository.ProductRepository;
+import com.datn.pc_store.modules.product.service.ProductStockService;
 import com.datn.pc_store.modules.systemlog.dto.SystemLogCreateCommand;
 import com.datn.pc_store.modules.systemlog.enums.SystemLogAction;
 import com.datn.pc_store.modules.systemlog.enums.SystemLogModule;
@@ -26,9 +33,11 @@ import com.datn.pc_store.modules.user.entity.User;
 import com.datn.pc_store.modules.user.repository.UserRepository;
 import com.datn.pc_store.modules.warranty.dto.*;
 import com.datn.pc_store.modules.warranty.entity.*;
+import com.datn.pc_store.modules.warranty.enums.WarrantyFaultType;
 import com.datn.pc_store.modules.warranty.enums.WarrantyPartStatus;
 import com.datn.pc_store.modules.warranty.enums.WarrantyPartType;
 import com.datn.pc_store.modules.warranty.enums.WarrantyRequestStatus;
+import com.datn.pc_store.modules.warranty.enums.WarrantyResolutionType;
 import com.datn.pc_store.modules.warranty.repository.*;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Pageable;
@@ -61,7 +70,10 @@ public class AdminWarrantyService {
     private final CategoryRepository categories;
     private final UserRepository users;
     private final WarrantyRequestService warrantyRequestService;
+    private final InvoiceService invoiceService;
+    private final InvoiceRepository invoiceRepository;
     private final SystemLogPublisher systemLogPublisher;
+    private final ProductStockService productStockService;
 
     // ==================== 1. PRODUCT WARRANTIES ====================
 
@@ -201,6 +213,7 @@ public class AdminWarrantyService {
                     if (keyword != null && !keyword.isBlank()) {
                         String kw = keyword.trim().toLowerCase();
                         boolean match = (res.requestCode() != null && res.requestCode().toLowerCase().contains(kw))
+                                || (res.invoiceCode() != null && res.invoiceCode().toLowerCase().contains(kw))
                                 || (res.serialNumber() != null && res.serialNumber().toLowerCase().contains(kw))
                                 || (res.customerName() != null && res.customerName().toLowerCase().contains(kw))
                                 || (res.customerPhone() != null && res.customerPhone().contains(kw))
@@ -238,6 +251,13 @@ public class AdminWarrantyService {
         return buildRequestResponse(req);
     }
 
+    public AdminWarrantyRequestResponse getRequestByCode(String requestCode) {
+        String cleanCode = requestCode != null ? requestCode.trim() : "";
+        WarrantyRequest req = requests.findByRequestCode(cleanCode)
+                .orElseThrow(() -> new ResourceNotFoundException("Phiếu yêu cầu bảo hành", "requestCode", requestCode));
+        return buildRequestResponse(req);
+    }
+
     @Transactional
     public AdminWarrantyRequestResponse createRequest(WarrantyRequestCreateRequest input) {
         WarrantyRequestResponse res = warrantyRequestService.create(input);
@@ -247,8 +267,13 @@ public class AdminWarrantyService {
 
     @Transactional
     public AdminWarrantyRequestResponse updateTechnicalHandling(Long requestId, TechnicalHandlingUpdateRequest input) {
-        WarrantyRequest req = requests.findById(requestId)
+        WarrantyRequest req = requests.findByIdForUpdate(requestId)
+                .or(() -> requests.findById(requestId))
                 .orElseThrow(() -> new ResourceNotFoundException("Phiếu bảo hành", "id", requestId));
+
+        if (req.getStatus() == WarrantyRequestStatus.COMPLETED || req.getStatus() == WarrantyRequestStatus.REJECTED) {
+            throw new BadRequestException("Phiếu bảo hành đã hoàn tất hoặc bị từ chối, không thể chỉnh sửa.");
+        }
 
         if (input.technicianId() != null) {
             req.setTechnicianId(input.technicianId());
@@ -259,11 +284,74 @@ public class AdminWarrantyService {
         if (input.solution() != null) {
             req.setSolution(input.solution());
         }
+        if (input.faultType() != null && !input.faultType().isBlank()) {
+            req.setFaultType(WarrantyFaultType.fromJson(input.faultType()));
+        }
+        if (input.resolutionType() != null && !input.resolutionType().isBlank()) {
+            req.setResolutionType(WarrantyResolutionType.fromJson(input.resolutionType()));
+        }
+
+        WarrantyResolutionType effectiveResolution = req.getResolutionType() != null
+                ? req.getResolutionType()
+                : WarrantyResolutionType.REPAIR;
+        req.setResolutionType(effectiveResolution);
+
+        boolean isRejecting = input.status() == WarrantyRequestStatus.REJECTED;
+        if (!isRejecting && effectiveResolution == WarrantyResolutionType.EXCHANGE_1_1) {
+            if (req.getFaultType() != WarrantyFaultType.MANUFACTURER) {
+                throw new BadRequestException("Chỉ lỗi từ nhà cung cấp (MANUFACTURER) mới được phép áp dụng đổi mới 1:1.");
+            }
+            OriginDeviceContext originCtx = resolveOriginDeviceContext(req.getWarrantyId());
+            if (originCtx.warranty() != null && !originCtx.warranty().isStatus()) {
+                throw new BadRequestException("Gói bảo hành gốc đã bị thu hồi hoặc không còn hiệu lực.");
+            }
+            boolean shouldAutoCreate = input.autoCreateExchangePart() != null
+                    ? input.autoCreateExchangePart()
+                    : input.status() != WarrantyRequestStatus.COMPLETED;
+            if (shouldAutoCreate && originCtx.productId() != null) {
+                ensureExchangePartExists(req.getId(), originCtx.productId());
+            }
+        }
+
+        List<WarrantyPart> completedParts = null;
+        Invoice issuedInvoice = null;
+        Instant now = Instant.now();
+
         if (input.status() != null) {
-            req.setStatus(input.status());
             if (input.status() == WarrantyRequestStatus.COMPLETED) {
-                req.setCompletedAt(Instant.now());
+                if (req.getFaultType() == null) {
+                    throw new BadRequestException("Vui lòng xác định loại lỗi giám định trước khi hoàn tất phiếu bảo hành.");
+                }
                 List<WarrantyPart> reqParts = parts.findByWarrantyRequestId(requestId);
+                if (effectiveResolution == WarrantyResolutionType.EXCHANGE_1_1) {
+                    OriginDeviceContext originCtx = resolveOriginDeviceContext(req.getWarrantyId());
+                    if (originCtx.productId() == null || originCtx.currentActiveSerialId() == null) {
+                        throw new BadRequestException("Không xác định được thiết bị hoặc serial gốc để thực hiện đổi mới 1:1.");
+                    }
+                    WarrantyPart exchangePart = reqParts.stream()
+                            .filter(p -> p.getStatus() != WarrantyPartStatus.CANCELLED
+                                    && p.getStatus() != WarrantyPartStatus.RETURNED
+                                    && p.getType() == WarrantyPartType.WARRANTY
+                                    && Objects.equals(p.getProductId(), originCtx.productId())
+                                    && p.getQuantity() == 1)
+                            .findFirst()
+                            .orElseThrow(() -> new BadRequestException(
+                                    "Chưa có linh kiện đổi mới 1:1 hợp lệ được thủ kho gán serial cho sản phẩm này."));
+                    if (exchangePart.getStatus() != WarrantyPartStatus.RESERVED) {
+                        throw new BadRequestException("Linh kiện đổi mới 1:1 chưa được thủ kho gán đủ serial thay thế (RESERVED).");
+                    }
+                    List<WarrantyPartSerial> exchangeLinks = partSerials.findByWarrantyPartId(exchangePart.getId());
+                    if (exchangeLinks.size() != 1) {
+                        throw new BadRequestException("Linh kiện đổi mới 1:1 phải được gán đúng 1 serial thay thế.");
+                    }
+                    Long newSerialId = exchangeLinks.get(0).getProductSerialId();
+                    return executeOneToOneExchange(
+                            req, originCtx, exchangePart, newSerialId, reqParts, now, true
+                    );
+                }
+
+                req.setStatus(WarrantyRequestStatus.COMPLETED);
+                req.setCompletedAt(now);
 
                 // Kiểm tra các linh kiện loại WARRANTY hoặc UPGRADE phải được gán đủ serial
                 for (WarrantyPart p : reqParts) {
@@ -293,14 +381,21 @@ public class AdminWarrantyService {
                     }
                 }
 
-                // Cập nhật tổng chi phí khách phải trả
-                long totalCost = reqParts.stream().mapToLong(p -> p.getUnitCost() * p.getQuantity()).sum();
+                // Cập nhật tổng chi phí khách phải trả (loại trừ part đã hủy/trả)
+                long totalCost = reqParts.stream()
+                        .filter(p -> p.getStatus() != WarrantyPartStatus.CANCELLED
+                                && p.getStatus() != WarrantyPartStatus.RETURNED)
+                        .mapToLong(p -> p.getUnitCost() * p.getQuantity())
+                        .sum();
                 req.setTotalCost(totalCost);
+                completedParts = reqParts;
 
             } else if (input.status() == WarrantyRequestStatus.REJECTED) {
+                req.setStatus(WarrantyRequestStatus.REJECTED);
                 // Rollback toàn bộ serial đã giữ về IN_STOCK, hủy liên kết và chuyển part sang CANCELLED (theo quyết định Q3)
                 List<WarrantyPart> reqParts = parts.findByWarrantyRequestId(requestId);
                 List<Long> partIds = reqParts.stream().map(WarrantyPart::getId).collect(Collectors.toList());
+                Set<Long> releasedProductIds = new HashSet<>();
                 if (!partIds.isEmpty()) {
                     List<WarrantyPartSerial> links = partSerials.findByWarrantyPartIdIn(partIds);
                     for (WarrantyPartSerial link : links) {
@@ -308,6 +403,9 @@ public class AdminWarrantyService {
                             if (ps.getStatus() == ProductSerialStatus.USING_BY_TECHNICAL) {
                                 ps.setStatus(ProductSerialStatus.IN_STOCK);
                                 productSerials.save(ps);
+                                if (ps.getProductId() != null) {
+                                    releasedProductIds.add(ps.getProductId());
+                                }
                             }
                         });
                     }
@@ -318,10 +416,22 @@ public class AdminWarrantyService {
                     p.setStatus(WarrantyPartStatus.CANCELLED);
                     parts.save(p);
                 }
+                req.setTotalCost(0L);
+                if (invoiceService != null) {
+                    invoiceService.cancelInvoiceForWarrantyRequest(requestId);
+                }
+                syncProductStockIfPresent(releasedProductIds);
+            } else {
+                req.setStatus(input.status());
             }
         }
 
         WarrantyRequest saved = requests.save(req);
+        if (input.status() == WarrantyRequestStatus.COMPLETED && invoiceService != null) {
+            // Tự động xuất hóa đơn (kể cả phiếu 0đ); KHÔNG kích hoạt bảo hành mới
+            issuedInvoice = invoiceService.createInvoiceForCompletedWarrantyRequest(saved, completedParts);
+        }
+
         if (systemLogPublisher != null) {
             systemLogPublisher.publish(SystemLogCreateCommand.builder()
                     .module(SystemLogModule.WARRANTY)
@@ -330,10 +440,113 @@ public class AdminWarrantyService {
                     .resourceId(saved.getId())
                     .resourceCode(saved.getRequestCode())
                     .description("Cập nhật xử lý kỹ thuật phiếu bảo hành " + saved.getRequestCode())
-                    .detailMap(Map.of("status", saved.getStatus().name()))
+                    .detailMap(SystemLogPublisher.details(
+                            "status", saved.getStatus().name(),
+                            "faultType", saved.getFaultType() != null ? saved.getFaultType().name() : null,
+                            "resolutionType", saved.getResolutionType() != null ? saved.getResolutionType().name() : null,
+                            "invoiceCode", issuedInvoice != null ? issuedInvoice.getCode() : null
+                    ))
                     .build());
         }
         return buildRequestResponse(saved);
+    }
+
+    @Transactional
+    public AdminWarrantyRequestResponse exchangeOneToOne(Long requestId, WarrantyExchangeRequest input) {
+        if (input == null) {
+            throw new BadRequestException("Dữ liệu đổi mới 1:1 không được để trống.");
+        }
+        WarrantyRequest req = requests.findByIdForUpdate(requestId)
+                .or(() -> requests.findById(requestId))
+                .orElseThrow(() -> new ResourceNotFoundException("Phiếu bảo hành", "id", requestId));
+
+        if (req.getStatus() != WarrantyRequestStatus.PENDING && req.getStatus() != WarrantyRequestStatus.IN_PROGRESS) {
+            throw new BadRequestException("Chỉ có thể đổi mới 1:1 cho phiếu bảo hành đang ở trạng thái PENDING hoặc IN_PROGRESS.");
+        }
+
+        WarrantyFaultType parsedFault = WarrantyFaultType.fromJson(input.faultType());
+        if (parsedFault == null) {
+            parsedFault = req.getFaultType();
+        }
+        if (parsedFault != WarrantyFaultType.MANUFACTURER) {
+            throw new BadRequestException("Chỉ lỗi từ nhà cung cấp (MANUFACTURER) mới được phép áp dụng đổi mới 1:1.");
+        }
+
+        if (input.technicianId() != null) {
+            req.setTechnicianId(input.technicianId());
+        }
+        if (input.inspectionNotes() != null) {
+            req.setInspectionNotes(input.inspectionNotes());
+        }
+        if (input.solution() != null && !input.solution().isBlank()) {
+            req.setSolution(input.solution());
+        } else if (req.getSolution() == null || req.getSolution().isBlank()) {
+            req.setSolution("Đổi mới 1:1 nguyên sản phẩm cùng model cho khách hàng");
+        }
+        req.setFaultType(WarrantyFaultType.MANUFACTURER);
+        req.setResolutionType(WarrantyResolutionType.EXCHANGE_1_1);
+
+        OriginDeviceContext originCtx = resolveOriginDeviceContext(req.getWarrantyId());
+        if (originCtx.warranty() == null || originCtx.productId() == null || originCtx.currentActiveSerialId() == null) {
+            throw new BadRequestException("Không xác định được thiết bị và serial gốc từ gói bảo hành của phiếu.");
+        }
+        if (!originCtx.warranty().isStatus()) {
+            throw new BadRequestException("Gói bảo hành gốc đã bị thu hồi hoặc không còn hiệu lực.");
+        }
+
+        ProductSerial newSerialCandidate = resolveExchangeReplacementSerial(input);
+        if (Objects.equals(newSerialCandidate.getId(), originCtx.currentActiveSerialId())) {
+            throw new BadRequestException("Serial thay thế mới không được trùng với serial hiện tại của thiết bị.");
+        }
+
+        List<WarrantyPart> reqParts = parts.findByWarrantyRequestId(requestId);
+        WarrantyPart exchangePart = reqParts.stream()
+                .filter(p -> p.getStatus() != WarrantyPartStatus.CANCELLED
+                        && p.getStatus() != WarrantyPartStatus.RETURNED
+                        && p.getType() == WarrantyPartType.WARRANTY
+                        && Objects.equals(p.getProductId(), originCtx.productId())
+                        && p.getQuantity() == 1)
+                .findFirst()
+                .orElse(null);
+
+        if (exchangePart == null) {
+            exchangePart = ensureExchangePartExists(req.getId(), originCtx.productId());
+            reqParts = parts.findByWarrantyRequestId(requestId);
+        }
+
+        // Gỡ serial tạm khác nếu part trước đó đang giữ một serial khác serial được chọn
+        List<WarrantyPartSerial> existingLinks = partSerials.findByWarrantyPartId(exchangePart.getId());
+        boolean alreadyLinked = false;
+        Set<Long> releasedProductIds = new HashSet<>();
+        for (WarrantyPartSerial link : existingLinks) {
+            if (Objects.equals(link.getProductSerialId(), newSerialCandidate.getId())) {
+                alreadyLinked = true;
+            } else {
+                productSerials.findById(link.getProductSerialId()).ifPresent(ps -> {
+                    if (ps.getStatus() == ProductSerialStatus.USING_BY_TECHNICAL) {
+                        ps.setStatus(ProductSerialStatus.IN_STOCK);
+                        productSerials.save(ps);
+                        if (ps.getProductId() != null) {
+                            releasedProductIds.add(ps.getProductId());
+                        }
+                    }
+                });
+                partSerials.delete(link);
+            }
+        }
+        if (!alreadyLinked) {
+            WarrantyPartSerial link = new WarrantyPartSerial();
+            link.setWarrantyPartId(exchangePart.getId());
+            link.setProductSerialId(newSerialCandidate.getId());
+            partSerials.save(link);
+        }
+        if (!releasedProductIds.isEmpty()) {
+            syncProductStockIfPresent(releasedProductIds);
+        }
+
+        return executeOneToOneExchange(
+                req, originCtx, exchangePart, newSerialCandidate.getId(), reqParts, Instant.now(), false
+        );
     }
 
     @Transactional
@@ -395,9 +608,13 @@ public class AdminWarrantyService {
 
         parts.save(part);
 
-        // Cập nhật lại totalCost của phiếu
+        // Cập nhật lại totalCost của phiếu (loại trừ part đã hủy/trả)
         List<WarrantyPart> allParts = parts.findByWarrantyRequestId(requestId);
-        long grandTotal = allParts.stream().mapToLong(p -> p.getUnitCost() * p.getQuantity()).sum();
+        long grandTotal = allParts.stream()
+                .filter(p -> p.getStatus() != WarrantyPartStatus.CANCELLED
+                        && p.getStatus() != WarrantyPartStatus.RETURNED)
+                .mapToLong(p -> p.getUnitCost() * p.getQuantity())
+                .sum();
         req.setTotalCost(grandTotal);
         requests.save(req);
 
@@ -465,6 +682,21 @@ public class AdminWarrantyService {
             throw new BadRequestException("Số lượng serial (" + serialIds.size() + ") phải khớp với số lượng linh kiện (" + part.getQuantity() + ").");
         }
 
+        if (warrantyReq.getResolutionType() == WarrantyResolutionType.EXCHANGE_1_1 && part.getType() == WarrantyPartType.WARRANTY) {
+            OriginDeviceContext originCtx = resolveOriginDeviceContext(warrantyReq.getWarrantyId());
+            if (part.getQuantity() != 1 || originCtx.productId() == null || !Objects.equals(part.getProductId(), originCtx.productId())) {
+                throw new BadRequestException("Linh kiện đổi mới 1:1 phải khớp sản phẩm gốc và có số lượng đúng bằng 1.");
+            }
+            if (originCtx.currentActiveSerialId() != null && serialIds.contains(originCtx.currentActiveSerialId())) {
+                throw new BadRequestException("Serial thay thế mới không được trùng với serial hiện tại của thiết bị.");
+            }
+        }
+
+        Set<Long> affectedProductIds = new HashSet<>();
+        if (part.getProductId() != null) {
+            affectedProductIds.add(part.getProductId());
+        }
+
         // Hoàn trả serial cũ nếu trước đó đã gán (để gán bộ serial mới)
         List<WarrantyPartSerial> oldLinks = partSerials.findByWarrantyPartId(partId);
         for (WarrantyPartSerial link : oldLinks) {
@@ -499,6 +731,7 @@ public class AdminWarrantyService {
 
         part.setStatus(WarrantyPartStatus.RESERVED);
         parts.save(part);
+        syncProductStockIfPresent(affectedProductIds);
 
         if (systemLogPublisher != null) {
             systemLogPublisher.publish(SystemLogCreateCommand.builder()
@@ -519,24 +752,32 @@ public class AdminWarrantyService {
     public AdminWarrantyRequestResponse removeSerialFromPart(Long requestId, Long partId, Long productSerialId) {
         WarrantyRequest warrantyReq = requests.findById(requestId)
                 .orElseThrow(() -> new ResourceNotFoundException("Phiếu bảo hành", "id", requestId));
+        if (warrantyReq.getStatus() == WarrantyRequestStatus.COMPLETED || warrantyReq.getStatus() == WarrantyRequestStatus.REJECTED) {
+            throw new BadRequestException("Phiếu bảo hành đã hoàn tất hoặc bị từ chối, không thể tháo serial.");
+        }
         WarrantyPart part = parts.findById(partId)
                 .orElseThrow(() -> new ResourceNotFoundException("Linh kiện bảo hành", "id", partId));
 
         var linkOpt = partSerials.findByWarrantyPartIdAndProductSerialId(partId, productSerialId);
+        boolean releasedToStock = false;
         if (linkOpt.isPresent()) {
             partSerials.delete(linkOpt.get());
-            productSerials.findById(productSerialId).ifPresent(ps -> {
-                if (ps.getStatus() == ProductSerialStatus.USING_BY_TECHNICAL) {
-                    ps.setStatus(ProductSerialStatus.IN_STOCK);
-                    productSerials.save(ps);
-                }
-            });
+            Optional<ProductSerial> psOpt = productSerials.findById(productSerialId);
+            if (psOpt.isPresent() && psOpt.get().getStatus() == ProductSerialStatus.USING_BY_TECHNICAL) {
+                ProductSerial ps = psOpt.get();
+                ps.setStatus(ProductSerialStatus.IN_STOCK);
+                productSerials.save(ps);
+                releasedToStock = true;
+            }
         }
 
         List<WarrantyPartSerial> remaining = partSerials.findByWarrantyPartId(partId);
         if (remaining.isEmpty()) {
             part.setStatus(WarrantyPartStatus.PENDING);
             parts.save(part);
+        }
+        if (releasedToStock && part.getProductId() != null) {
+            syncProductStockIfPresent(List.of(part.getProductId()));
         }
 
         if (systemLogPublisher != null) {
@@ -631,9 +872,19 @@ public class AdminWarrantyService {
     // ==================== 5. TIMELINE HISTORY ====================
 
     public WarrantyHistoryResponse getWarrantyHistoryBySerial(String serialNumber) {
+        if (serialNumber == null || serialNumber.isBlank()) {
+            throw new BadRequestException("Số serial không được để trống.");
+        }
         String cleanSerial = serialNumber.trim();
         Instant now = Instant.now();
-        List<Warranty> ws = resolveWarrantiesBySerial(cleanSerial);
+        Optional<List<Warranty>> wsOpt = findWarrantiesBySerial(cleanSerial);
+        if (wsOpt.isEmpty()) {
+            ProductSerial ps = productSerials.findFirstBySerialNumberIgnoreCase(cleanSerial)
+                    .orElseThrow(() -> new ResourceNotFoundException("Thiết bị với số serial", "serialNumber", cleanSerial));
+            return buildNoWarrantyHistoryResponse(ps);
+        }
+
+        List<Warranty> ws = wsOpt.get();
         Warranty w = selectPrimaryWarranty(ws, now);
         AdminWarrantyResponse wRes = buildWarrantyResponse(w, now);
 
@@ -732,17 +983,66 @@ public class AdminWarrantyService {
                 ));
             }
 
+            if (r.getStatus() == WarrantyRequestStatus.COMPLETED
+                    && r.getResolutionType() == WarrantyResolutionType.EXCHANGE_1_1
+                    && r.getDefectiveSerialId() != null
+                    && r.getReplacementSerialId() != null) {
+                String defSn = lookupSerialNumber(r.getDefectiveSerialId());
+                String repSn = lookupSerialNumber(r.getReplacementSerialId());
+                timeline.add(new WarrantyHistoryResponse.TimelineEvent(
+                        "evt-exch-" + r.getId(),
+                        r.getExchangedAt() != null ? r.getExchangedAt()
+                                : (r.getCompletedAt() != null ? r.getCompletedAt() : Instant.now()),
+                        "Đổi mới 1:1 do lỗi nhà cung cấp (" + r.getRequestCode() + ")",
+                        "Thu hồi serial lỗi " + (defSn != null ? defSn : "#" + r.getDefectiveSerialId())
+                                + " (DEFECTIVE) và cấp mới serial " + (repSn != null ? repSn : "#" + r.getReplacementSerialId())
+                                + " (kế thừa bảo hành gốc).",
+                        "Trung tâm kỹ thuật & Kho",
+                        "PARTS",
+                        "cyan"
+                ));
+            }
+
             if (r.getStatus() == WarrantyRequestStatus.COMPLETED) {
+                String invoiceSuffix = "";
+                if (invoiceRepository != null) {
+                    invoiceSuffix = invoiceRepository.findFirstByWarrantyRequestIdOrderByCreatedDateDesc(r.getId())
+                            .filter(inv -> inv.getStatus() != InvoiceStatus.CANCELED)
+                            .map(inv -> " · Hóa đơn: " + inv.getCode())
+                            .orElse("");
+                }
                 timeline.add(new WarrantyHistoryResponse.TimelineEvent(
                         "evt-comp-" + r.getId(),
                         r.getCompletedAt() != null ? r.getCompletedAt() : Instant.now(),
                         "Bàn giao thiết bị cho khách hàng",
-                        "Phiếu bảo hành " + r.getRequestCode() + " đã hoàn tất. Tổng thanh toán: " + String.format("%,d đ", r.getTotalCost()),
+                        "Phiếu bảo hành " + r.getRequestCode() + " đã hoàn tất. Tổng thanh toán: " + String.format("%,d đ", r.getTotalCost()) + invoiceSuffix,
                         "Nhân viên dịch vụ khách hàng",
                         "COMPLETE",
                         "green"
                 ));
             }
+        }
+
+        if ("VOIDED".equals(wRes.status())) {
+            timeline.add(new WarrantyHistoryResponse.TimelineEvent(
+                    "evt-voided-" + w.getId(),
+                    w.getLastModifiedDate() != null ? w.getLastModifiedDate() : now,
+                    "Hủy hiệu lực bảo hành",
+                    "Gói bảo hành của thiết bị đã bị thu hồi hoặc chấm dứt hiệu lực.",
+                    "Quản trị viên",
+                    "VOIDED",
+                    "gray"
+            ));
+        } else if ("EXPIRED".equals(wRes.status()) && w.getEndDate() != null) {
+            timeline.add(new WarrantyHistoryResponse.TimelineEvent(
+                    "evt-expired-" + w.getId(),
+                    w.getEndDate(),
+                    "Hết thời hạn bảo hành",
+                    "Thời hạn bảo hành theo chính sách \"" + wRes.policyName() + "\" đã kết thúc.",
+                    "Hệ thống bảo hành",
+                    "EXPIRED",
+                    "red"
+            ));
         }
 
         return new WarrantyHistoryResponse(
@@ -762,16 +1062,59 @@ public class AdminWarrantyService {
         );
     }
 
+    private WarrantyHistoryResponse buildNoWarrantyHistoryResponse(ProductSerial ps) {
+        OrderItemSerial ois = orderItemSerials.findFirstByProductSerialIdOrderByIdDesc(ps.getId()).orElse(null);
+        OrderItem oi = (ois != null && ois.getOrderItemId() != null)
+                ? orderItems.findById(ois.getOrderItemId()).orElse(null)
+                : null;
+        Order rawOrder = oi != null ? oi.getOrder() : null;
+        Order order = (rawOrder != null
+                && rawOrder.getStatus() != OrderStatus.CANCELLED
+                && rawOrder.getStatus() != OrderStatus.REJECTED
+                && rawOrder.getStatus() != OrderStatus.RETURNED)
+                ? rawOrder
+                : null;
+
+        Long productId = ps.getProductId() != null ? ps.getProductId() : (oi != null ? oi.getProductId() : null);
+        Product product = productId != null ? products.findById(productId).orElse(null) : null;
+        String productName = product != null ? product.getName() : "Sản phẩm";
+        String productCode = product != null && product.getCode() != null ? product.getCode() : "";
+
+        String orderCode = order != null && order.getCode() != null ? order.getCode() : "";
+        Instant purchaseDate = order != null ? order.getCreatedDate() : null;
+        User customer = (order != null && order.getUserId() != null)
+                ? users.findById(order.getUserId()).orElse(null)
+                : null;
+        String customerName = customer != null && customer.getFullName() != null ? customer.getFullName() : "";
+        String customerPhone = customer != null && customer.getPhoneNumber() != null ? customer.getPhoneNumber() : "";
+
+        return new WarrantyHistoryResponse(
+                ps.getSerialNumber(),
+                productName,
+                productCode,
+                customerName,
+                customerPhone,
+                orderCode,
+                purchaseDate,
+                null,
+                null,
+                "Không có bảo hành được kích hoạt",
+                "NO_WARRANTY",
+                0,
+                List.of()
+        );
+    }
+
     // ==================== HELPER BUILDERS ====================
 
-    private List<Warranty> resolveWarrantiesBySerial(String serialNumber) {
+    private Optional<List<Warranty>> findWarrantiesBySerial(String serialNumber) {
         String cleanSerial = serialNumber != null ? serialNumber.trim() : "";
         List<Warranty> list = warranties.findBySerialNumber(cleanSerial);
         if (!list.isEmpty()) {
             Long targetOisId = list.get(0).getOrderItemSerialId();
-            return list.stream()
+            return Optional.of(list.stream()
                     .filter(w -> Objects.equals(w.getOrderItemSerialId(), targetOisId))
-                    .toList();
+                    .toList());
         }
         List<WarrantyPartSerial> replacementLinks = partSerials.findByReplacementSerialNumber(
                 cleanSerial, WarrantyPartStatus.INSTALLED);
@@ -786,12 +1129,17 @@ public class AdminWarrantyService {
                         List<Warranty> byOis = origin.getOrderItemSerialId() != null
                                 ? warranties.findByOrderItemSerialId(origin.getOrderItemSerialId())
                                 : List.of(origin);
-                        return byOis.isEmpty() ? List.of(origin) : byOis;
+                        return Optional.of(byOis.isEmpty() ? List.of(origin) : byOis);
                     }
                 }
             }
         }
-        throw new ResourceNotFoundException("Bảo hành cho serial", "serialNumber", serialNumber);
+        return Optional.empty();
+    }
+
+    private List<Warranty> resolveWarrantiesBySerial(String serialNumber) {
+        return findWarrantiesBySerial(serialNumber)
+                .orElseThrow(() -> new ResourceNotFoundException("Bảo hành cho serial", "serialNumber", serialNumber));
     }
 
     private Warranty selectPrimaryWarranty(List<Warranty> list, Instant now) {
@@ -910,6 +1258,22 @@ public class AdminWarrantyService {
         }
 
         long requestsCount = requests.countByWarrantyId(w.getId());
+        boolean retiredByExchange = productSerialId != null
+                && requests.existsByDefectiveSerialIdAndStatus(productSerialId, WarrantyRequestStatus.COMPLETED);
+        String currentActiveSerialNumber = serialNumber;
+        if (w.getOrderItemSerialId() != null) {
+            Long latestActiveId = requests.findCompletedExchangesByOrderItemSerialId(w.getOrderItemSerialId()).stream()
+                    .map(WarrantyRequest::getReplacementSerialId)
+                    .filter(Objects::nonNull)
+                    .findFirst()
+                    .orElse(null);
+            if (latestActiveId != null) {
+                String activeSn = lookupSerialNumber(latestActiveId);
+                if (activeSn != null && !activeSn.isBlank()) {
+                    currentActiveSerialNumber = activeSn;
+                }
+            }
+        }
 
         return new AdminWarrantyResponse(
                 w.getId(),
@@ -936,7 +1300,9 @@ public class AdminWarrantyService {
                 statusStr,
                 remainingDays,
                 w.getNote(),
-                requestsCount
+                requestsCount,
+                retiredByExchange,
+                currentActiveSerialNumber
         );
     }
 
@@ -1022,6 +1388,15 @@ public class AdminWarrantyService {
             );
         }).collect(Collectors.toList());
 
+        Invoice activeInvoice = invoiceRepository != null
+                ? invoiceRepository.findFirstByWarrantyRequestIdOrderByCreatedDateDesc(r.getId())
+                        .filter(inv -> inv.getStatus() != InvoiceStatus.CANCELED)
+                        .orElse(null)
+                : null;
+
+        String defectiveSerialNumber = lookupSerialNumber(r.getDefectiveSerialId());
+        String replacementSerialNumber = lookupSerialNumber(r.getReplacementSerialId());
+
         return new AdminWarrantyRequestResponse(
                 r.getId(),
                 r.getRequestCode(),
@@ -1043,16 +1418,262 @@ public class AdminWarrantyService {
                 "Thân máy và linh kiện kèm theo",
                 "Ngoại quan theo biên bản tiếp nhận",
                 r.getInspectionNotes(),
-                "MANUFACTURER",
+                r.getFaultType() != null ? r.getFaultType().name() : null,
+                r.getResolutionType() != null ? r.getResolutionType().name() : WarrantyResolutionType.REPAIR.name(),
+                r.getDefectiveSerialId(),
+                defectiveSerialNumber,
+                r.getReplacementSerialId(),
+                replacementSerialNumber,
+                r.getExchangedAt(),
                 r.getSolution(),
                 r.getStatus(),
                 r.getTotalCost(),
                 r.getCompletedAt(),
                 r.getCreatedDate(),
                 r.getLastModifiedDate(),
+                activeInvoice != null ? activeInvoice.getId() : null,
+                activeInvoice != null ? activeInvoice.getCode() : null,
+                activeInvoice != null ? activeInvoice.getInvoiceDate() : null,
                 mappedParts
         );
     }
+
+    private AdminWarrantyRequestResponse executeOneToOneExchange(
+            WarrantyRequest req,
+            OriginDeviceContext originCtx,
+            WarrantyPart exchangePart,
+            Long newSerialId,
+            List<WarrantyPart> allParts,
+            Instant now,
+            boolean requireReservedNewSerial
+    ) {
+        Long oldSerialId = originCtx.currentActiveSerialId();
+        if (Objects.equals(oldSerialId, newSerialId)) {
+            throw new BadRequestException("Serial thay thế mới không được trùng với serial hiện tại của thiết bị.");
+        }
+
+        List<Long> lockIds = oldSerialId < newSerialId
+                ? List.of(oldSerialId, newSerialId)
+                : List.of(newSerialId, oldSerialId);
+        List<ProductSerial> lockedList = productSerials.lockByIds(lockIds);
+        Map<Long, ProductSerial> lockedMap = lockedList.stream()
+                .collect(Collectors.toMap(ProductSerial::getId, ps -> ps));
+
+        ProductSerial oldSerial = lockedMap.get(oldSerialId);
+        ProductSerial newSerial = lockedMap.get(newSerialId);
+
+        if (oldSerial == null || oldSerial.isTerminated() || oldSerial.getStatus() != ProductSerialStatus.SOLD) {
+            throw new BadRequestException("Serial gốc của thiết bị không ở trạng thái đã bán (SOLD), không thể thu hồi đổi 1:1.");
+        }
+        if (newSerial == null || newSerial.isTerminated() || !Objects.equals(newSerial.getProductId(), originCtx.productId())) {
+            throw new BadRequestException("Serial thay thế không tồn tại, đã kết thúc hoặc không cùng model sản phẩm cần đổi 1:1.");
+        }
+        boolean validNewStatus = requireReservedNewSerial
+                ? newSerial.getStatus() == ProductSerialStatus.USING_BY_TECHNICAL
+                : (newSerial.getStatus() == ProductSerialStatus.IN_STOCK || newSerial.getStatus() == ProductSerialStatus.USING_BY_TECHNICAL);
+        if (!validNewStatus) {
+            throw new BadRequestException("Serial thay thế không ở trạng thái hợp lệ để xuất đổi 1:1: " + newSerial.getStatus());
+        }
+
+        ProductSerialStatus previousOldStatus = oldSerial.getStatus();
+        ProductSerialStatus previousNewStatus = newSerial.getStatus();
+        boolean leftInStock = previousNewStatus == ProductSerialStatus.IN_STOCK;
+
+        // 1. Thu hồi serial cũ sang DEFECTIVE để chuyển luồng hoàn trả NCC; serial mới sang SOLD
+        oldSerial.setStatus(ProductSerialStatus.DEFECTIVE);
+        newSerial.setStatus(ProductSerialStatus.SOLD);
+        productSerials.save(oldSerial);
+        productSerials.save(newSerial);
+
+        // 2. Hoàn tất tất cả các part hợp lệ trên phiếu (bao gồm exchangePart -> INSTALLED)
+        for (WarrantyPart p : allParts) {
+            if ((p.getType() == WarrantyPartType.WARRANTY || p.getType() == WarrantyPartType.UPGRADE)
+                    && p.getStatus() == WarrantyPartStatus.PENDING
+                    && !Objects.equals(p.getId(), exchangePart.getId())) {
+                throw new BadRequestException("Linh kiện ID " + p.getId() + " (" + p.getType()
+                        + ") chưa được thủ kho gán đủ serial để hoàn tất đóng ca.");
+            }
+        }
+        for (WarrantyPart p : allParts) {
+            if (p.getStatus() == WarrantyPartStatus.RESERVED
+                    || p.getStatus() == WarrantyPartStatus.PENDING
+                    || Objects.equals(p.getId(), exchangePart.getId())) {
+                p.setStatus(WarrantyPartStatus.INSTALLED);
+                parts.save(p);
+            }
+        }
+
+        List<Long> otherPartIds = allParts.stream()
+                .map(WarrantyPart::getId)
+                .filter(id -> !Objects.equals(id, exchangePart.getId()))
+                .toList();
+        if (!otherPartIds.isEmpty()) {
+            for (WarrantyPartSerial link : partSerials.findByWarrantyPartIdIn(otherPartIds)) {
+                productSerials.findById(link.getProductSerialId()).ifPresent(ps -> {
+                    ps.setStatus(ProductSerialStatus.SOLD);
+                    productSerials.save(ps);
+                });
+            }
+        }
+
+        long totalCost = allParts.stream()
+                .filter(p -> p.getStatus() != WarrantyPartStatus.CANCELLED
+                        && p.getStatus() != WarrantyPartStatus.RETURNED)
+                .mapToLong(p -> p.getUnitCost() * p.getQuantity())
+                .sum();
+
+        req.setDefectiveSerialId(oldSerial.getId());
+        req.setReplacementSerialId(newSerial.getId());
+        req.setExchangedAt(now);
+        req.setCompletedAt(now);
+        req.setStatus(WarrantyRequestStatus.COMPLETED);
+        req.setTotalCost(totalCost);
+        WarrantyRequest saved = requests.save(req);
+
+        Invoice issuedInvoice = invoiceService != null
+                ? invoiceService.createInvoiceForCompletedWarrantyRequest(saved, allParts)
+                : null;
+
+        if (leftInStock) {
+            syncProductStockIfPresent(List.of(originCtx.productId()));
+        }
+
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.WARRANTY)
+                    .action(SystemLogAction.UPDATE_STATUS)
+                    .resourceType("WARRANTY_REQUEST")
+                    .resourceId(saved.getId())
+                    .resourceCode(saved.getRequestCode())
+                    .description("Hoàn tất đổi mới 1:1 cho phiếu " + saved.getRequestCode()
+                            + " (thu hồi " + oldSerial.getSerialNumber() + " -> cấp mới " + newSerial.getSerialNumber() + ")")
+                    .detailMap(SystemLogPublisher.details(
+                            "defectiveSerial", oldSerial.getSerialNumber(),
+                            "replacementSerial", newSerial.getSerialNumber(),
+                            "invoiceCode", issuedInvoice != null ? issuedInvoice.getCode() : null
+                    ))
+                    .build());
+
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.PRODUCT_SERIAL)
+                    .action(SystemLogAction.UPDATE_STATUS)
+                    .resourceType("PRODUCT_SERIAL")
+                    .resourceId(oldSerial.getId())
+                    .resourceCode(oldSerial.getSerialNumber())
+                    .description("Thu hồi serial lỗi bảo hành 1:1 " + oldSerial.getSerialNumber()
+                            + " từ " + previousOldStatus + " sang DEFECTIVE")
+                    .detailMap(SystemLogPublisher.details(
+                            "oldStatus", previousOldStatus.name(),
+                            "newStatus", ProductSerialStatus.DEFECTIVE.name(),
+                            "warrantyRequestCode", saved.getRequestCode()
+                    ))
+                    .build());
+
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .module(SystemLogModule.PRODUCT_SERIAL)
+                    .action(SystemLogAction.UPDATE_STATUS)
+                    .resourceType("PRODUCT_SERIAL")
+                    .resourceId(newSerial.getId())
+                    .resourceCode(newSerial.getSerialNumber())
+                    .description("Xuất đổi mới 1:1 serial " + newSerial.getSerialNumber()
+                            + " từ " + previousNewStatus + " sang SOLD")
+                    .detailMap(SystemLogPublisher.details(
+                            "oldStatus", previousNewStatus.name(),
+                            "newStatus", ProductSerialStatus.SOLD.name(),
+                            "warrantyRequestCode", saved.getRequestCode()
+                    ))
+                    .build());
+        }
+
+        return buildRequestResponse(saved);
+    }
+
+    private ProductSerial resolveExchangeReplacementSerial(WarrantyExchangeRequest input) {
+        if (input.replacementSerialId() != null) {
+            return productSerials.findById(input.replacementSerialId())
+                    .orElseThrow(() -> new ResourceNotFoundException("Serial thay thế", "id", input.replacementSerialId()));
+        }
+        if (input.replacementSerialNumber() != null && !input.replacementSerialNumber().isBlank()) {
+            return productSerials.findFirstBySerialNumberIgnoreCase(input.replacementSerialNumber().trim())
+                    .orElseThrow(() -> new ResourceNotFoundException("Serial thay thế", "serialNumber", input.replacementSerialNumber()));
+        }
+        throw new BadRequestException("Vui lòng chọn hoặc nhập serial mới thay thế để đổi 1:1.");
+    }
+
+    private WarrantyPart ensureExchangePartExists(Long requestId, Long productId) {
+        List<WarrantyPart> currentParts = parts.findByWarrantyRequestId(requestId);
+        Optional<WarrantyPart> existing = currentParts.stream()
+                .filter(p -> p.getStatus() != WarrantyPartStatus.CANCELLED
+                        && p.getStatus() != WarrantyPartStatus.RETURNED
+                        && p.getType() == WarrantyPartType.WARRANTY
+                        && Objects.equals(p.getProductId(), productId)
+                        && p.getQuantity() == 1)
+                .findFirst();
+        if (existing.isPresent()) {
+            return existing.get();
+        }
+        Product product = products.findById(productId)
+                .orElseThrow(() -> new ResourceNotFoundException("Sản phẩm", "id", productId));
+        long price = product.getPrice() != null ? product.getPrice() : 0L;
+
+        WarrantyPart part = new WarrantyPart();
+        part.setWarrantyRequestId(requestId);
+        part.setType(WarrantyPartType.WARRANTY);
+        part.setProductId(productId);
+        part.setQuantity(1);
+        part.setOriginalPrice(price);
+        part.setWarrantyCoveragePercent(100);
+        part.setUnitCost(0L);
+        part.setStatus(WarrantyPartStatus.PENDING);
+        return parts.save(part);
+    }
+
+    private OriginDeviceContext resolveOriginDeviceContext(Long warrantyId) {
+        if (warrantyId == null) {
+            return new OriginDeviceContext(null, null, null, null);
+        }
+        Warranty w = warranties.findById(warrantyId).orElse(null);
+        if (w == null || w.getOrderItemSerialId() == null) {
+            return new OriginDeviceContext(w, null, null, null);
+        }
+        OrderItemSerial ois = orderItemSerials.findById(w.getOrderItemSerialId()).orElse(null);
+        if (ois == null) {
+            return new OriginDeviceContext(w, null, null, null);
+        }
+        Long productId = null;
+        if (ois.getOrderItemId() != null) {
+            productId = orderItems.findById(ois.getOrderItemId()).map(OrderItem::getProductId).orElse(null);
+        }
+        if (productId == null && ois.getProductSerialId() != null) {
+            productId = productSerials.findById(ois.getProductSerialId()).map(ProductSerial::getProductId).orElse(null);
+        }
+        Long currentActiveSerialId = requests.findCompletedExchangesByOrderItemSerialId(ois.getId()).stream()
+                .map(WarrantyRequest::getReplacementSerialId)
+                .filter(Objects::nonNull)
+                .findFirst()
+                .orElse(ois.getProductSerialId());
+        return new OriginDeviceContext(w, ois, productId, currentActiveSerialId);
+    }
+
+    private String lookupSerialNumber(Long productSerialId) {
+        if (productSerialId == null) {
+            return null;
+        }
+        return productSerials.findById(productSerialId).map(ProductSerial::getSerialNumber).orElse(null);
+    }
+
+    private void syncProductStockIfPresent(Collection<Long> productIds) {
+        if (productStockService != null && productIds != null && !productIds.isEmpty()) {
+            productStockService.syncProductStockStatus(productIds);
+        }
+    }
+
+    private record OriginDeviceContext(
+            Warranty warranty,
+            OrderItemSerial orderItemSerial,
+            Long productId,
+            Long currentActiveSerialId
+    ) {}
 
     private AdminSparePartResponse buildSparePartResponse(WarrantyPart p) {
         String requestCode = "";

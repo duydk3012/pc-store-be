@@ -186,6 +186,93 @@ class HybridRecommendationModelTest {
                 .doesNotContain(4L, 50L, 60L);
     }
 
+    @Test
+    @DisplayName("For-Cart: giỏ có CPU AM5 + RAM DDR5 sẽ gợi ý Mainboard AM5, loại bỏ Mainboard LGA1700 và không gợi ý trùng danh mục đang có trong giỏ")
+    void recommendForCart_enforcesAllCartItemCompatibility() {
+        List<RecommendedProductResponse> recs = model.recommendForCart(List.of(1L, 20L), 5);
+        List<Long> ids = recs.stream().map(RecommendedProductResponse::getId).toList();
+
+        assertThat(ids).contains(10L);              // Mainboard AM5 tương thích cả CPU AM5 và RAM DDR5
+        assertThat(ids).doesNotContain(11L, 21L);   // Loại Mainboard LGA1700 & RAM DDR4
+        assertThat(ids).doesNotContain(1L, 2L, 3L, 20L); // Loại danh mục CPU & RAM đã có trong giỏ
+        assertThat(recs.get(0).getStrategy()).isEqualTo("CART_COMPANION_COMPATIBLE");
+    }
+
+    @Test
+    @DisplayName("NguyenCongPC V2 Spec (Key:Value tiếng Việt): kiểm chứng đầy đủ 6 luật tương thích phần cứng (Socket, DDR/SO-DIMM, PSU, Case ATX/mATX, Tản nhiệt)")
+    void enforcesSixHardwareCompatibilityRulesOnV2VietnameseSpecs() {
+        List<ProductFeatureRecord> v2Catalog = List.of(
+                // CPU (cat 10009, parent 10028)
+                product(260L, "CPU AMD Ryzen 7 7800X3D", 10_500_000L,
+                        "Dòng CPU (Series): AMD Ryzen 7; Socket: AM5; Tổng số nhân (Cores): 8 Nhân; Chuẩn RAM hỗ trợ: DDR5",
+                        10001L, "AMD", 10009L, "CPU - Bộ vi xử lý", 10028L, 5, 0.0, 0, 0),
+                // Mainboard ATX LGA1700 DDR5 (cat 10010)
+                product(344L, "Mainboard MSI PRO Z790-P WIFI", 4_990_000L,
+                        "Kích thước (Form Factor): ATX (Tiêu chuẩn); Socket hỗ trợ: LGA 1700 (Intel Gen 12/13/14); Chipset: Intel Z790; Chuẩn RAM hỗ trợ: DDR5",
+                        10002L, "MSI", 10010L, "Mainboard - Bo mạch chủ", 10028L, 5, 0.0, 0, 0),
+                // Mainboard mATX AM5 DDR5 (cat 10010)
+                product(345L, "Mainboard MSI B650M GAMING PLUS WIFI", 3_650_000L,
+                        "Kích thước (Form Factor): Micro-ATX (mATX); Socket hỗ trợ: AM5 (AMD Ryzen 7000/8000/9000); Chipset: AMD B650; Chuẩn RAM hỗ trợ: DDR5",
+                        10002L, "MSI", 10010L, "Mainboard - Bo mạch chủ", 10028L, 5, 0.0, 0, 0),
+                // RAM Desktop U-DIMM DDR5 (cat 10011) -> HỢP LỆ cho PC
+                product(622L, "RAM Kingmax 16GB DDR5 5600MHz", 4_990_000L,
+                        "Loại RAM (Form Factor): U-DIMM (Desktop PC); Chuẩn RAM (Memory Type): DDR5; Tổng dung lượng (Total Capacity): 16GB",
+                        10003L, "Kingmax", 10011L, "RAM - Bộ nhớ trong", 10028L, 5, 0.0, 0, 0),
+                // RAM Laptop SO-DIMM DDR5 (cat 10011) -> BỊ CHẶN cho PC Desktop!
+                product(699L, "RAM Laptop Samsung 16GB SO-DIMM DDR5", 1_950_000L,
+                        "Loại RAM (Form Factor): SO-DIMM (Laptop / Mini PC); Chuẩn RAM (Memory Type): DDR5; Tổng dung lượng (Total Capacity): 16GB",
+                        10004L, "Samsung", 10011L, "RAM - Bộ nhớ trong", 10028L, 5, 0.0, 0, 0),
+                // GPU RTX 4070 Ti (cat 10012) cần nguồn 750W
+                product(790L, "Card màn hình RTX 4070 Ti 12GB", 21_900_000L,
+                        "Nhà sản xuất chip (GPU Vendor): NVIDIA; Mã GPU (GPU Model): RTX 4070 Ti; Dung lượng VRAM: 12GB; Nguồn đề xuất (Recommended PSU): 750W",
+                        10002L, "MSI", 10012L, "VGA - Card màn hình", 10028L, 5, 0.0, 0, 0),
+                // PSU 650W (thiếu công suất) vs PSU 850W (đủ công suất) (cat 10015)
+                product(1084L, "Nguồn GIGABYTE 650W Bronze", 1_190_000L,
+                        "Công suất tối đa (Wattage): 650W; Chứng nhận hiệu suất (80 PLUS): 80 PLUS Bronze",
+                        10005L, "Gigabyte", 10015L, "PSU - Nguồn máy tính", 10028L, 5, 0.0, 0, 0),
+                product(1095L, "Nguồn CORSAIR 850W Gold", 2_890_000L,
+                        "Công suất tối đa (Wattage): 850W; Chứng nhận hiệu suất (80 PLUS): 80 PLUS Gold",
+                        10006L, "Corsair", 10015L, "PSU - Nguồn máy tính", 10028L, 5, 0.0, 0, 0),
+                // Case ATX vs Case chỉ mATX/ITX (cat 10016)
+                product(1220L, "Vỏ Case DARKFLASH DS900G Black", 1_390_000L,
+                        "Loại Case (Form Factor): Dual Chamber; Mainboard hỗ trợ: ATX, Micro-ATX, Mini-ITX",
+                        10007L, "Darkflash", 10016L, "Case - Vỏ máy tính", 10028L, 5, 0.0, 0, 0),
+                product(1221L, "Vỏ máy tính Asus Prime AP202 mATX", 1_690_000L,
+                        "Loại Case (Form Factor): Mini Tower; Mainboard hỗ trợ: Micro-ATX, Mini-ITX",
+                        10005L, "ASUS", 10016L, "Case - Vỏ máy tính", 10028L, 5, 0.0, 0, 0),
+                // Cooler tương thích đa socket vs Chỉ Intel (cat 10019)
+                product(1537L, "Tản nhiệt nước Antec 360 ARGB", 1_490_000L,
+                        "Loại tản nhiệt (Cooler Type): Tản nhiệt nước AIO 360mm; Socket hỗ trợ (Socket Compatibility): Intel 1700/1851/1200/115x & AMD AM4/AM5",
+                        10008L, "Antec", 10019L, "Tản nhiệt nước AIO", 10017L, 5, 0.0, 0, 0),
+                product(1551L, "Tản nhiệt nước Panorama SE 360 Chỉ Intel", 7_690_000L,
+                        "Loại tản nhiệt (Cooler Type): Tản nhiệt nước AIO 360mm; Socket hỗ trợ (Socket Compatibility): Chỉ Intel (1700/1851/1200/115x)",
+                        10009L, "TRYX", 10019L, "Tản nhiệt nước AIO", 10017L, 5, 0.0, 0, 0)
+        );
+
+        HybridRecommendationModel v2Model = HybridRecommendationModel.buildUnified(
+                v2Catalog, Map.of(), Map.of(), List.of(), "NONE", 0, 0, new ObjectMapper()
+        );
+
+        // 1. CPU AM5 -> giữ Main AM5 (345), RAM U-DIMM DDR5 (622), Cooler AM5 (1537);
+        //    LOẠI Main LGA1700 (344), RAM SO-DIMM (699) và Cooler Chỉ Intel (1551)
+        List<Long> cpuRecIds = v2Model.recommendBoughtTogether(260L, 12).stream()
+                .map(RecommendedProductResponse::getId).toList();
+        assertThat(cpuRecIds).contains(345L, 622L, 1537L)
+                .doesNotContain(344L, 699L, 1551L);
+
+        // 2. Mainboard ATX (344) -> giữ Case ATX (1220) và LOẠI Case chỉ mATX/ITX (1221)
+        List<Long> atxBoardRecIds = v2Model.recommendBoughtTogether(344L, 12).stream()
+                .map(RecommendedProductResponse::getId).toList();
+        assertThat(atxBoardRecIds).contains(1220L, 1551L, 622L)
+                .doesNotContain(1221L, 699L);
+
+        // 3. GPU 750W (790) -> giữ PSU 850W (1095) và LOẠI PSU 650W (1084)
+        List<Long> gpuRecIds = v2Model.recommendBoughtTogether(790L, 12).stream()
+                .map(RecommendedProductResponse::getId).toList();
+        assertThat(gpuRecIds).contains(1095L)
+                .doesNotContain(1084L);
+    }
+
     private ProductFeatureRecord product(
             Long id, String name, Long price, String specJson,
             Long brandId, String brandName,

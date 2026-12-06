@@ -29,12 +29,21 @@ public record AdminWarrantyRequestResponse(
         String deviceCondition,
         String inspectionNotes,
         String faultType,
+        String resolutionType,
+        Long defectiveSerialId,
+        String defectiveSerialNumber,
+        Long replacementSerialId,
+        String replacementSerialNumber,
+        Instant exchangedAt,
         String solution,
         WarrantyRequestStatus status,
         long totalCost,
         Instant completedAt,
         Instant createdDate,
         Instant lastModifiedDate,
+        Long invoiceId,
+        String invoiceCode,
+        Instant invoiceDate,
         List<Part> parts
 ) {
     public record Part(

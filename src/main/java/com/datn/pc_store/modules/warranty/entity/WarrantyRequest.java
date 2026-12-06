@@ -1,7 +1,9 @@
 package com.datn.pc_store.modules.warranty.entity;
 
 import com.datn.pc_store.common.entity.BaseEntity;
+import com.datn.pc_store.modules.warranty.enums.WarrantyFaultType;
 import com.datn.pc_store.modules.warranty.enums.WarrantyRequestStatus;
+import com.datn.pc_store.modules.warranty.enums.WarrantyResolutionType;
 import jakarta.persistence.*;
 import lombok.Getter;
 import lombok.Setter;
@@ -34,6 +36,14 @@ public class WarrantyRequest extends BaseEntity {
     @Column(length = 500)
     private String inspectionNotes;
 
+    @Enumerated(EnumType.STRING)
+    @Column(name = "fault_type", length = 30)
+    private WarrantyFaultType faultType;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "resolution_type", nullable = false, length = 30)
+    private WarrantyResolutionType resolutionType = WarrantyResolutionType.REPAIR;
+
     @Column(length = 500)
     private String solution;
 
@@ -46,4 +56,13 @@ public class WarrantyRequest extends BaseEntity {
 
     @Column(name = "total_cost", nullable = false)
     private long totalCost = 0L;
+
+    @Column(name = "defective_serial_id")
+    private Long defectiveSerialId;
+
+    @Column(name = "replacement_serial_id")
+    private Long replacementSerialId;
+
+    @Column(name = "exchanged_at")
+    private Instant exchangedAt;
 }

@@ -1,6 +1,10 @@
 package com.datn.pc_store.modules.recommendation.service;
 
 import com.datn.pc_store.common.exception.ResourceNotFoundException;
+import com.datn.pc_store.modules.mining.config.MiningProperties;
+import com.datn.pc_store.modules.mining.enums.MiningModelType;
+import com.datn.pc_store.modules.mining.event.MiningModelActivatedEvent;
+import com.datn.pc_store.modules.recommendation.config.RecommendationProperties;
 import com.datn.pc_store.modules.recommendation.dto.RecommendationModelInfoResponse;
 import com.datn.pc_store.modules.recommendation.dto.RecommendedProductResponse;
 import com.datn.pc_store.modules.recommendation.engine.HybridRecommendationModel;
@@ -9,6 +13,7 @@ import com.datn.pc_store.modules.recommendation.repository.RecommendationDataRep
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -19,8 +24,8 @@ import java.util.Map;
 import java.util.Set;
 
 /**
- * Dịch vụ quản lý vòng đời chỉ mục mô hình Hybrid Recommendation trong bộ nhớ (TTL 10 phút)
- * và phục vụ các API gợi ý sản phẩm.
+ * Dịch vụ đồng nhất tầng Online Recommendation với tầng Offline SPMF Mining.
+ * Tự động làm mới cache in-memory khi có MiningModelActivatedEvent (PRODUCT_CLUSTERING / ASSOCIATION_RULE).
  */
 @Slf4j
 @Service
@@ -32,9 +37,21 @@ public class RecommendationService {
     private static final int MAX_LIMIT = 24;
 
     private final RecommendationDataRepository dataRepository;
+    private final RecommendationProperties recommendationProperties;
+    private final MiningProperties miningProperties;
     private final ObjectMapper objectMapper;
 
     private volatile HybridRecommendationModel cachedModel;
+
+    @EventListener
+    public void onMiningModelActivated(MiningModelActivatedEvent event) {
+        if (event.modelType() == MiningModelType.PRODUCT_CLUSTERING
+                || event.modelType() == MiningModelType.ASSOCIATION_RULE) {
+            log.info("Nhận sự kiện kích hoạt mô hình SPMF [{} runId={}]: tự động làm mới cache Recommendation.",
+                    event.modelType(), event.runId());
+            this.cachedModel = null;
+        }
+    }
 
     @Transactional(readOnly = true)
     public List<RecommendedProductResponse> getSimilarProducts(Long productId, Integer limit) {
@@ -55,13 +72,26 @@ public class RecommendationService {
     }
 
     @Transactional(readOnly = true)
+    public List<RecommendedProductResponse> getCartRecommendations(Long userId, Integer limit) {
+        HybridRecommendationModel model = getOrBuildModel();
+        int safeLimit = normalizeLimit(limit, 6);
+        List<Long> cartProductIds = dataRepository.loadActiveCartProductIds(userId);
+        return model.recommendForCart(cartProductIds, safeLimit);
+    }
+
+    @Transactional(readOnly = true)
     public List<RecommendedProductResponse> getPersonalizedRecommendations(Long userId, Integer limit) {
         HybridRecommendationModel model = getOrBuildModel();
         int safeLimit = normalizeLimit(limit, 12);
         if (userId == null) {
             return model.recommendTrending(safeLimit, null, "COLD_START_TRENDING");
         }
-        RecommendationDataRepository.UserInteractionProfile profile = dataRepository.loadUserInteractionProfile(userId);
+        RecommendationDataRepository.UserInteractionProfile profile = dataRepository.loadUserInteractionProfile(
+                userId,
+                recommendationProperties.isExcludeSeedOrders(),
+                miningProperties.getDemoSeedMaxOrderId(),
+                miningProperties.getDemoSeedMaxReviewId()
+        );
         return model.recommendForUser(profile.interactionWeights(), profile.purchasedProductIds(), safeLimit);
     }
 
@@ -91,19 +121,40 @@ public class RecommendationService {
     }
 
     private synchronized HybridRecommendationModel rebuildModelSynchronized() {
-        List<ProductFeatureRecord> products = dataRepository.loadActiveProducts();
-        Map<Long, Set<Long>> baskets = dataRepository.loadCompletedOrderBaskets();
-        int warmUsers = dataRepository.countWarmUsers();
+        boolean excludeSeed = recommendationProperties.isExcludeSeedOrders();
+        long seedMaxOrderId = miningProperties.getDemoSeedMaxOrderId();
+        long seedMaxReviewId = miningProperties.getDemoSeedMaxReviewId();
 
-        HybridRecommendationModel model = HybridRecommendationModel.build(
-                products, baskets, warmUsers, objectMapper
+        List<ProductFeatureRecord> products = dataRepository.loadActiveProducts(excludeSeed, seedMaxOrderId, seedMaxReviewId);
+        Map<Long, String> productClusters = dataRepository.loadActiveProductClusters();
+        RecommendationDataRepository.ActiveMiningRulesSnapshot rulesSnapshot =
+                dataRepository.loadActiveAssociationRules(recommendationProperties.isUseDemoMiningRules());
+
+        // Chỉ fallback sang giỏ đơn hàng thật (id > seedMaxOrderId) khi chưa có luật SPMF active
+        Map<Long, Set<Long>> fallbackRealBaskets = rulesSnapshot.rules().isEmpty()
+                ? dataRepository.loadRealCompletedOrderBaskets(seedMaxOrderId)
+                : Map.of();
+
+        int warmUsers = dataRepository.countWarmUsers(excludeSeed, seedMaxOrderId);
+
+        HybridRecommendationModel model = HybridRecommendationModel.buildUnified(
+                products,
+                fallbackRealBaskets,
+                productClusters,
+                rulesSnapshot.rules(),
+                rulesSnapshot.dataOrigin(),
+                rulesSnapshot.transactionCount(),
+                warmUsers,
+                objectMapper
         );
         this.cachedModel = model;
-        log.info("Đã xây dựng mô hình {} ({} sản phẩm, {} đặc trưng, {} cặp mua kèm) trong {} ms",
+        log.info("Đã đồng bộ mô hình {} ({} SP, {} cụm SP SPMF, {} luật SPMF [{}], alpha={}, {} ms)",
                 HybridRecommendationModel.MODEL_NAME,
                 model.getIndexedProductCount(),
-                model.getVocabularySize(),
-                model.getCoPurchasePairCount(),
+                model.getActiveProductClusterCount(),
+                model.getActiveMiningRuleCount(),
+                model.getMiningRuleOrigin(),
+                model.getAdaptiveMiningAlpha(),
                 model.getBuildTimeMs());
         return model;
     }
@@ -115,6 +166,11 @@ public class RecommendationService {
                 .inStockProducts(model.getInStockProductCount())
                 .vocabularySize(model.getVocabularySize())
                 .coPurchasePairs(model.getCoPurchasePairCount())
+                .activeProductClusters(model.getActiveProductClusterCount())
+                .activeMiningRules(model.getActiveMiningRuleCount())
+                .miningRuleOrigin(model.getMiningRuleOrigin())
+                .adaptiveMiningAlpha(model.getAdaptiveMiningAlpha())
+                .excludeSeedOrders(recommendationProperties.isExcludeSeedOrders())
                 .warmUsers(model.getWarmUserCount())
                 .lastBuiltAt(model.getBuiltAt())
                 .buildTimeMs(model.getBuildTimeMs())

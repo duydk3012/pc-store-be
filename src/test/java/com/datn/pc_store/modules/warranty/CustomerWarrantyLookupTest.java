@@ -305,12 +305,154 @@ class CustomerWarrantyLookupTest {
     }
 
     @Test
+    @DisplayName("Sản phẩm hết bảo hành trả về đầy đủ thông tin bảo hành, chính sách và trạng thái EXPIRED")
+    void lookupExpiredWarrantyReturnsFullDetailsAndExpiredStatus() {
+        Instant now = Instant.now();
+        Instant startDate = now.minus(400, ChronoUnit.DAYS);
+        Instant endDate = now.minus(35, ChronoUnit.DAYS);
+
+        Warranty expired = new Warranty();
+        expired.setId(110L);
+        expired.setOrderItemSerialId(210L);
+        expired.setWarrantyPolicyId(310L);
+        expired.setStartDate(startDate);
+        expired.setEndDate(endDate);
+        expired.setStatus(true);
+
+        WarrantyPolicy policy = WarrantyPolicy.builder()
+                .id(310L)
+                .name("Bảo hành Phụ kiện & Gaming Gear 12 tháng")
+                .description("Đổi mới trong 12 tháng")
+                .durationDays(365)
+                .build();
+
+        ProductSerial ps = ProductSerial.builder()
+                .id(410L)
+                .productId(510L)
+                .serialNumber("SN-KB-0320-EXP01")
+                .status(ProductSerialStatus.SOLD)
+                .build();
+
+        User customer = User.builder().id(610L).fullName("Nguyễn Minh An").phoneNumber("0901000011").build();
+        Order order = Order.builder().id(710L).code("DH-2025-0001").userId(610L).build();
+        order.setCreatedDate(startDate);
+        OrderItem oi = OrderItem.builder().id(810L).order(order).productId(510L).build();
+        OrderItemSerial ois = OrderItemSerial.builder().id(210L).orderItemId(810L).productSerialId(410L).build();
+
+        Product product = Product.builder().id(510L).name("Bàn phím cơ Machenike KG98").code("NC-27975").brandId(910L).build();
+        Brand brand = Brand.builder().id(910L).name("Machenike").build();
+
+        when(warranties.findBySerialNumber("SN-KB-0320-EXP01")).thenReturn(List.of(expired));
+        when(orderItemSerials.findById(210L)).thenReturn(Optional.of(ois));
+        when(orderItems.findById(810L)).thenReturn(Optional.of(oi));
+        when(productSerials.findById(410L)).thenReturn(Optional.of(ps));
+        when(products.findById(510L)).thenReturn(Optional.of(product));
+        when(brands.findById(910L)).thenReturn(Optional.of(brand));
+        when(productCategories.findByProductIdIn(List.of(510L))).thenReturn(List.of());
+        when(users.findById(610L)).thenReturn(Optional.of(customer));
+        when(policies.findAllById(Set.of(310L))).thenReturn(List.of(policy));
+        when(requests.findByWarrantyIdInOrderByCreatedDateAsc(List.of(110L))).thenReturn(List.of());
+
+        CustomerWarrantyLookupResponse res = service.lookupBySerialNumber("SN-KB-0320-EXP01");
+
+        assertEquals("EXPIRED", res.status());
+        assertFalse(res.active());
+        assertEquals(0L, res.remainingDays());
+        assertEquals("Bảo hành Phụ kiện & Gaming Gear 12 tháng", res.policyName());
+        assertEquals(365, res.durationDays());
+        assertEquals(startDate, res.warrantyStartDate());
+        assertEquals(endDate, res.warrantyEndDate());
+        assertEquals("Bàn phím cơ Machenike KG98", res.productName());
+        assertEquals("DH-2***001", res.maskedOrderCode());
+        assertEquals(1, res.policies().size());
+        assertEquals("EXPIRED", res.policies().get(0).status());
+        assertTrue(res.timeline().stream().anyMatch(e -> "EXPIRED".equals(e.type()) && e.title().contains("Hết thời hạn")));
+    }
+
+    @Test
+    @DisplayName("Sản phẩm đã bán không có chính sách bảo hành trả về NO_WARRANTY kèm thông tin sản phẩm & đơn hàng")
+    void lookupSerialWithoutWarrantyWhenSoldReturnsNoWarrantyStatus() {
+        Instant purchaseDate = Instant.now().minus(10, ChronoUnit.DAYS);
+        ProductSerial ps = ProductSerial.builder()
+                .id(35003L)
+                .productId(2606L)
+                .serialNumber("SN-WIN11-2606-001")
+                .status(ProductSerialStatus.SOLD)
+                .build();
+        User customer = User.builder().id(10011L).fullName("Nguyễn Minh An").phoneNumber("0901000011").build();
+        Order order = Order.builder()
+                .id(35002L)
+                .code("DH-2026-0901")
+                .userId(10011L)
+                .status(com.datn.pc_store.modules.order.enums.OrderStatus.COMPLETED)
+                .build();
+        order.setCreatedDate(purchaseDate);
+        OrderItem oi = OrderItem.builder().id(35003L).order(order).productId(2606L).build();
+        OrderItemSerial ois = OrderItemSerial.builder().id(35003L).orderItemId(35003L).productSerialId(35003L).build();
+
+        Product product = Product.builder().id(2606L).name("Windows Pro 11 64Bit DVD").code("NC-23028").build();
+
+        when(warranties.findBySerialNumber("SN-WIN11-2606-001")).thenReturn(List.of());
+        when(partSerials.findByReplacementSerialNumber("SN-WIN11-2606-001", WarrantyPartStatus.INSTALLED)).thenReturn(List.of());
+        when(productSerials.findFirstBySerialNumberIgnoreCase("SN-WIN11-2606-001")).thenReturn(Optional.of(ps));
+        when(orderItemSerials.findFirstByProductSerialIdOrderByIdDesc(35003L)).thenReturn(Optional.of(ois));
+        when(orderItems.findById(35003L)).thenReturn(Optional.of(oi));
+        when(products.findById(2606L)).thenReturn(Optional.of(product));
+        when(productCategories.findByProductIdIn(List.of(2606L))).thenReturn(List.of());
+        when(users.findById(10011L)).thenReturn(Optional.of(customer));
+
+        CustomerWarrantyLookupResponse res = service.lookupBySerialNumber("SN-WIN11-2606-001");
+
+        assertEquals("NO_WARRANTY", res.status());
+        assertFalse(res.active());
+        assertEquals(0L, res.remainingDays());
+        assertEquals(0, res.durationDays());
+        assertEquals("Không có bảo hành được kích hoạt", res.policyName());
+        assertNull(res.warrantyStartDate());
+        assertNull(res.warrantyEndDate());
+        assertEquals("Windows Pro 11 64Bit DVD", res.productName());
+        assertEquals("DH-2***901", res.maskedOrderCode());
+        assertEquals(purchaseDate, res.purchaseDate());
+        assertTrue(res.policies().isEmpty());
+        assertTrue(res.timeline().isEmpty());
+    }
+
+    @Test
+    @DisplayName("Serial tồn kho chưa xuất bán trả về NO_WARRANTY kèm thông tin sản phẩm")
+    void lookupInStockSerialWithoutWarrantyReturnsProductAndNoWarrantyStatus() {
+        ProductSerial ps = ProductSerial.builder()
+                .id(30010L)
+                .productId(10L)
+                .serialNumber("SN-LAP-0010-001")
+                .status(ProductSerialStatus.IN_STOCK)
+                .build();
+        Product product = Product.builder().id(10L).name("Laptop Gigabyte Gaming A16").code("NC-28012").build();
+
+        when(warranties.findBySerialNumber("SN-LAP-0010-001")).thenReturn(List.of());
+        when(partSerials.findByReplacementSerialNumber("SN-LAP-0010-001", WarrantyPartStatus.INSTALLED)).thenReturn(List.of());
+        when(productSerials.findFirstBySerialNumberIgnoreCase("SN-LAP-0010-001")).thenReturn(Optional.of(ps));
+        when(orderItemSerials.findFirstByProductSerialIdOrderByIdDesc(30010L)).thenReturn(Optional.empty());
+        when(products.findById(10L)).thenReturn(Optional.of(product));
+        when(productCategories.findByProductIdIn(List.of(10L))).thenReturn(List.of());
+
+        CustomerWarrantyLookupResponse res = service.lookupBySerialNumber("SN-LAP-0010-001");
+
+        assertEquals("NO_WARRANTY", res.status());
+        assertFalse(res.active());
+        assertEquals("Không có bảo hành được kích hoạt", res.policyName());
+        assertEquals("Laptop Gigabyte Gaming A16", res.productName());
+        assertEquals("", res.maskedOrderCode());
+        assertNull(res.purchaseDate());
+    }
+
+    @Test
     @DisplayName("Tra cứu serial rỗng ném BadRequestException; serial không tồn tại ném ResourceNotFoundException")
     void lookupInvalidSerialThrowsExpectedExceptions() {
         assertThrows(BadRequestException.class, () -> service.lookupBySerialNumber("   "));
 
         when(warranties.findBySerialNumber("UNKNOWN-SN")).thenReturn(List.of());
         when(partSerials.findByReplacementSerialNumber("UNKNOWN-SN", WarrantyPartStatus.INSTALLED)).thenReturn(List.of());
+        when(productSerials.findFirstBySerialNumberIgnoreCase("UNKNOWN-SN")).thenReturn(Optional.empty());
         assertThrows(ResourceNotFoundException.class, () -> service.lookupBySerialNumber("UNKNOWN-SN"));
     }
 

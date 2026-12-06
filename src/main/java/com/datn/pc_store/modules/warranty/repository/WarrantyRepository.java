@@ -16,14 +16,19 @@ public interface WarrantyRepository extends JpaRepository<Warranty, Long> {
     }
 
     @Query(value = """
-        select s.id as orderItemSerialId, wp.id as policyId, wp.duration_days as durationDays
+        select distinct s.id as orderItemSerialId, wp.id as policyId, wp.duration_days as durationDays
         from order_items oi
         join order_item_serial s on s.order_item_id = oi.id
         join products p on p.id = oi.product_id
         join warranty_policy wp on wp.is_deleted = 0 and wp.status = 1 and (
             wp.target_type is null
             or (wp.target_type = 0 and exists (
-                select 1 from category_products cp where cp.product_id = p.id and cp.category_id = wp.target_id))
+                select 1
+                from category_products cp
+                join categories c on c.id = cp.category_id and c.is_deleted = 0
+                left join categories pc on pc.id = c.parent_id and pc.is_deleted = 0
+                where cp.product_id = p.id
+                  and (c.id = wp.target_id or c.parent_id = wp.target_id or pc.parent_id = wp.target_id)))
             or (wp.target_type = 1 and wp.target_id = p.id)
             or (wp.target_type = 2 and wp.target_id = p.brand_id))
         where oi.order_id = :orderId and not exists (

@@ -6,6 +6,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.util.List;
+import java.util.Optional;
 
 public interface OrderItemSerialRepository extends JpaRepository<OrderItemSerial, Long> {
     @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
@@ -13,6 +14,8 @@ public interface OrderItemSerialRepository extends JpaRepository<OrderItemSerial
     java.util.Optional<OrderItemSerial> lockForWarranty(Long warrantyId);
 
     List<OrderItemSerial> findAllByOrderItemId(Long orderItemId);
+
+    Optional<OrderItemSerial> findFirstByProductSerialIdOrderByIdDesc(Long productSerialId);
 
     @Query("SELECT ois FROM OrderItemSerial ois JOIN OrderItem oi ON oi.id = ois.orderItemId WHERE oi.order.id = :orderId")
     List<OrderItemSerial> findAllByOrderId(@Param("orderId") Long orderId);

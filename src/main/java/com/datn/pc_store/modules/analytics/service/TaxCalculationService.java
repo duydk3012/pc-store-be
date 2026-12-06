@@ -185,6 +185,9 @@ public class TaxCalculationService {
             long discAmt = r[7] != null ? ((Number) r[7]).longValue() : 0L;
             long amount = r[8] != null ? ((Number) r[8]).longValue() : 0L;
             int statusVal = r[9] != null ? ((Number) r[9]).intValue() : 2;
+            String sourceType = (r.length > 10 && r[10] != null) ? r[10].toString() : "ORDER";
+            Long orderId = (r.length > 11 && r[11] != null) ? ((Number) r[11]).longValue() : null;
+            Long warrantyRequestId = (r.length > 12 && r[12] != null) ? ((Number) r[12]).longValue() : null;
 
             long vat = Math.round(amount * tier.getVatRate());
             long pit = Math.round(amount * tier.getPitRate());
@@ -202,6 +205,9 @@ public class TaxCalculationService {
                     .vatAmount(vat)
                     .pitAmount(pit)
                     .status(InvoiceStatus.fromValue(statusVal))
+                    .sourceType(sourceType)
+                    .orderId(orderId)
+                    .warrantyRequestId(warrantyRequestId)
                     .build());
         }
 
