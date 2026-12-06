@@ -8,6 +8,7 @@ import com.datn.pc_store.modules.goodsreceipt.repository.ProductSerialRepository
 import com.datn.pc_store.modules.order.repository.OrderItemSerialRepository;
 import com.datn.pc_store.modules.product.entity.Product;
 import com.datn.pc_store.modules.product.repository.ProductRepository;
+import com.datn.pc_store.modules.product.service.ProductStockService;
 import com.datn.pc_store.modules.systemlog.dto.SystemLogCreateCommand;
 import com.datn.pc_store.modules.systemlog.enums.SystemLogAction;
 import com.datn.pc_store.modules.systemlog.enums.SystemLogModule;
@@ -38,6 +39,7 @@ public class WarrantyRequestService {
     private final UserRepository users;
     private final EntityManager entityManager;
     private final SystemLogPublisher systemLogPublisher;
+    private final ProductStockService productStockService;
 
     @Transactional
     public WarrantyRequestResponse create(WarrantyRequestCreateRequest input) {
@@ -48,6 +50,19 @@ public class WarrantyRequestService {
         Instant now = Instant.now();
         if (!warranty.isStatus() || now.isBefore(warranty.getStartDate()) || now.isAfter(warranty.getEndDate())) {
             throw new BadRequestException("Bảo hành không còn hiệu lực.");
+        }
+        Long currentActiveSerialId = requests.findCompletedExchangesByOrderItemSerialId(soldSerial.getId()).stream()
+                .map(WarrantyRequest::getReplacementSerialId)
+                .filter(Objects::nonNull)
+                .findFirst()
+                .orElse(soldSerial.getProductSerialId());
+        ProductSerial currentActiveSerial = currentActiveSerialId != null
+                ? inventory.findById(currentActiveSerialId).orElse(null)
+                : null;
+        if (currentActiveSerial == null
+                || currentActiveSerial.isTerminated()
+                || currentActiveSerial.getStatus() != ProductSerialStatus.SOLD) {
+            throw new BadRequestException("Serial hiện tại của thiết bị không ở trạng thái đang sử dụng (SOLD) hoặc đã được thu hồi đổi mới.");
         }
         if (requests.existsForSerial(soldSerial.getId(), List.of(WarrantyRequestStatus.PENDING, WarrantyRequestStatus.IN_PROGRESS))) {
             throw new BadRequestException("Thiết bị này đã có phiếu bảo hành đang trong quá trình xử lý.");
@@ -62,6 +77,7 @@ public class WarrantyRequestService {
         request.setCustomerId(input.customerId());
         request.setIssueDescription(input.issueDescription().trim());
         request.setStatus(WarrantyRequestStatus.PENDING);
+        request.setResolutionType(WarrantyResolutionType.REPAIR);
         request.setTotalCost(0L);
         requests.save(request);
 
@@ -76,7 +92,9 @@ public class WarrantyRequestService {
                 throw new BadRequestException("Số serial gán cho linh kiện phải đúng bằng số lượng (" + partInput.quantity() + ").");
             }
             for (Long sId : resolvedIds) {
-                if (sId.equals(soldSerial.getProductSerialId()) || !preSelectedSerialIds.add(sId)) {
+                if (Objects.equals(sId, soldSerial.getProductSerialId())
+                        || Objects.equals(sId, currentActiveSerialId)
+                        || !preSelectedSerialIds.add(sId)) {
                     throw new BadRequestException("Serial thay thế bị trùng với máy lỗi hoặc linh kiện khác trong phiếu: ID " + sId);
                 }
             }
@@ -87,16 +105,24 @@ public class WarrantyRequestService {
 
         long grandTotalCost = 0L;
         List<WarrantyRequestResponse.Part> resultParts = new ArrayList<>();
+        Set<Long> stockChangedProductIds = new HashSet<>();
 
         for (var partInput : inputParts) {
             List<Long> resolvedIds = resolveSerialIds(partInput);
             WarrantyRequestResponse.Part savedPart = savePart(request.getId(), partInput, resolvedIds, lockedSerials);
+            if (!resolvedIds.isEmpty() && savedPart.productId() != null) {
+                stockChangedProductIds.add(savedPart.productId());
+            }
             grandTotalCost += savedPart.subtotal();
             resultParts.add(savedPart);
         }
 
         request.setTotalCost(grandTotalCost);
         requests.save(request);
+
+        if (productStockService != null && !stockChangedProductIds.isEmpty()) {
+            productStockService.syncProductStockStatus(stockChangedProductIds);
+        }
 
         if (systemLogPublisher != null) {
             systemLogPublisher.publish(SystemLogCreateCommand.builder()

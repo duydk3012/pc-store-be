@@ -5,6 +5,7 @@ import com.datn.pc_store.common.exception.BadRequestException;
 import com.datn.pc_store.common.exception.DuplicateResourceException;
 import com.datn.pc_store.common.exception.ResourceNotFoundException;
 import com.datn.pc_store.common.util.PaginationUtils;
+import com.datn.pc_store.common.util.SecurityUtils;
 import com.datn.pc_store.modules.delivery.dto.DeliveryMetadataUpdateRequest;
 import com.datn.pc_store.modules.delivery.dto.DeliveryCreateRequest;
 import com.datn.pc_store.modules.delivery.dto.DeliveryResponse;
@@ -25,6 +26,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.domain.Specification;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -206,6 +208,10 @@ public class DeliveryService {
     public DeliveryResponse updateStatus(Long id, DeliveryStatus target, Long currentUserId) {
         Delivery delivery = deliveryRepository.findForUpdate(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Vận đơn", "id", id));
+        if (SecurityUtils.hasRole("STAFF_SALES") && !SecurityUtils.hasRole("ADMIN")
+                && delivery.getResourceType() != DeliveryResourceType.ORDER) {
+            throw new AccessDeniedException("Nhân viên bán hàng chỉ được cập nhật trạng thái vận đơn của đơn bán hàng (ORDER).");
+        }
         DeliveryStatus current = delivery.getStatus();
         if (current == target) return toResponse(delivery);
         validateTransition(current, target);

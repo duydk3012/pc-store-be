@@ -51,6 +51,7 @@ public class TaxReportController {
     }
 
     @GetMapping("/invoices")
+    @PreAuthorize("hasAnyRole('ADMIN', 'MANAGER', 'STAFF_SALES')")
     @Operation(summary = "Danh sách hóa đơn chi tiết cấu thành doanh thu tính thuế (hỗ trợ phân trang, kiểm toán)")
     public ResponseEntity<PageResponse<TaxInvoiceDetailDto>> getTaxInvoices(
             @Valid @ParameterObject TaxReportFilterRequest filter,

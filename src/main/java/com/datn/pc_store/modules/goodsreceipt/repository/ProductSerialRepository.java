@@ -26,6 +26,13 @@ public interface ProductSerialRepository extends JpaRepository<ProductSerial, Lo
 
     Optional<ProductSerial> findFirstBySerialNumberOrderByCreatedDateDesc(String serialNumber);
 
+    @Query("SELECT ps FROM ProductSerial ps WHERE LOWER(ps.serialNumber) = LOWER(:serialNumber) ORDER BY ps.isTerminated ASC, ps.id DESC")
+    List<ProductSerial> findAllBySerialNumberIgnoreCase(@Param("serialNumber") String serialNumber);
+
+    default Optional<ProductSerial> findFirstBySerialNumberIgnoreCase(String serialNumber) {
+        return findAllBySerialNumberIgnoreCase(serialNumber).stream().findFirst();
+    }
+
     default Optional<ProductSerial> findBySerialNumber(String serialNumber) {
         return findFirstBySerialNumberOrderByCreatedDateDesc(serialNumber);
     }

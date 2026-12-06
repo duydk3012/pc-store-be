@@ -45,6 +45,9 @@ dependencies {
 	// ===== Excel Export (Apache POI) =====
 	implementation 'org.apache.poi:poi-ooxml:5.3.0'
 
+	// ===== Data Mining (SPMF Pure Java) =====
+	implementation files('libs/spmf.jar')
+
 	// ===== Lombok =====
 	compileOnly 'org.projectlombok:lombok'
 

@@ -16,9 +16,13 @@ public interface InvoiceRepository extends JpaRepository<Invoice, Long> {
 
     Optional<Invoice> findFirstByOrderIdOrderByCreatedDateDesc(Long orderId);
 
+    Optional<Invoice> findFirstByWarrantyRequestIdOrderByCreatedDateDesc(Long warrantyRequestId);
+
     boolean existsByCode(String code);
 
     boolean existsByOrderIdAndStatusNot(Long orderId, InvoiceStatus status);
+
+    boolean existsByWarrantyRequestIdAndStatusNot(Long warrantyRequestId, InvoiceStatus status);
 
     @Query("SELECT COUNT(i) FROM Invoice i WHERE i.orderId = :orderId AND i.status = :status")
     long countByOrderIdAndStatus(@Param("orderId") Long orderId, @Param("status") InvoiceStatus status);

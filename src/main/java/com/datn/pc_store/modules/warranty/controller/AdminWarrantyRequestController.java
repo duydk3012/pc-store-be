@@ -3,6 +3,7 @@ package com.datn.pc_store.modules.warranty.controller;
 import com.datn.pc_store.common.dto.PageResponse;
 import com.datn.pc_store.modules.warranty.dto.AdminWarrantyRequestResponse;
 import com.datn.pc_store.modules.warranty.dto.TechnicalHandlingUpdateRequest;
+import com.datn.pc_store.modules.warranty.dto.WarrantyExchangeRequest;
 import com.datn.pc_store.modules.warranty.dto.WarrantyPartAssignSerialsRequest;
 import com.datn.pc_store.modules.warranty.dto.WarrantyRequestCreateRequest;
 import com.datn.pc_store.modules.warranty.enums.WarrantyPartType;
@@ -43,6 +44,12 @@ public class AdminWarrantyRequestController {
         return ResponseEntity.ok(service.getRequestById(id));
     }
 
+    @GetMapping("/by-code/{requestCode}")
+    @Operation(summary = "Chi tiết phiếu yêu cầu bảo hành theo mã phiếu")
+    public ResponseEntity<AdminWarrantyRequestResponse> getRequestByCode(@PathVariable String requestCode) {
+        return ResponseEntity.ok(service.getRequestByCode(requestCode));
+    }
+
     @PostMapping
     @Operation(summary = "Tiếp nhận máy lỗi tạo phiếu bảo hành mới")
     public ResponseEntity<AdminWarrantyRequestResponse> createRequest(@Valid @RequestBody WarrantyRequestCreateRequest req) {
@@ -55,6 +62,15 @@ public class AdminWarrantyRequestController {
             @PathVariable Long id,
             @RequestBody TechnicalHandlingUpdateRequest req) {
         return ResponseEntity.ok(service.updateTechnicalHandling(id, req));
+    }
+
+    @PostMapping("/{id}/exchange")
+    @Operation(summary = "Thực hiện đổi mới 1:1 trọn gói cho phiếu bảo hành (1 bước)",
+            description = "Yêu cầu faultType = MANUFACTURER. Chuyển serial gốc SOLD -> DEFECTIVE, serial mới từ kho IN_STOCK/USING_BY_TECHNICAL -> SOLD và hoàn tất phiếu.")
+    public ResponseEntity<AdminWarrantyRequestResponse> exchangeOneToOne(
+            @PathVariable Long id,
+            @RequestBody WarrantyExchangeRequest req) {
+        return ResponseEntity.ok(service.exchangeOneToOne(id, req));
     }
 
     public record AddPartInput(

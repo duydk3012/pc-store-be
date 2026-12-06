@@ -32,10 +32,10 @@ public class CommentService {
                 .orElseThrow(() -> new ResourceNotFoundException("Không tìm thấy bình luận"));
     }
 
-    private void requireOwner(ProductComment c, boolean allowAdmin) {
+    private void requireOwner(ProductComment c, boolean allowModerator) {
         var user = SecurityUtils.requireCurrentUser();
-        boolean admin = SecurityUtils.hasRole("ADMIN");
-        if (!Objects.equals(c.getCreatedBy(), user.getId()) && !(allowAdmin && admin)) {
+        boolean moderator = SecurityUtils.hasRole("ADMIN") || SecurityUtils.hasRole("STAFF_SALES");
+        if (!Objects.equals(c.getCreatedBy(), user.getId()) && !(allowModerator && moderator)) {
             throw new AccessDeniedException("Bạn không có quyền thay đổi bình luận này");
         }
     }

@@ -37,6 +37,8 @@ import com.datn.pc_store.modules.systemlog.event.SystemLogPublisher;
 import com.datn.pc_store.modules.user.entity.User;
 import com.datn.pc_store.modules.user.enums.UserStatus;
 import com.datn.pc_store.modules.user.repository.UserRepository;
+import com.datn.pc_store.modules.warranty.enums.WarrantyRequestStatus;
+import com.datn.pc_store.modules.warranty.repository.WarrantyRequestRepository;
 import com.datn.pc_store.modules.warranty.service.WarrantyActivationService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -76,6 +78,7 @@ public class OrderService {
     private final PaymentRepository paymentRepository;
     private final SystemLogPublisher systemLogPublisher;
     private final ProductStockService productStockService;
+    private final WarrantyRequestRepository warrantyRequestRepository;
 
     @Transactional(readOnly = true)
     public PageResponse<OrderResponse> getAllOrders(
@@ -470,6 +473,10 @@ public class OrderService {
             orderSerialService.markDelivering(id);
         } else if (newStatus == OrderStatus.CANCELLED || newStatus == OrderStatus.REJECTED || newStatus == OrderStatus.RETURNED) {
             if (currentStatus == OrderStatus.COMPLETED && newStatus == OrderStatus.RETURNED) {
+                if (warrantyRequestRepository != null && warrantyRequestRepository.existsByOrderIdAndStatusIn(
+                        id, List.of(WarrantyRequestStatus.PENDING, WarrantyRequestStatus.IN_PROGRESS, WarrantyRequestStatus.COMPLETED))) {
+                    throw new BadRequestException("Không thể hoàn trả đơn hàng đã phát sinh bảo hành/đổi trả thiết bị.");
+                }
                 orderSerialService.releaseIncludingSold(id);
             } else {
                 orderSerialService.release(id);

@@ -4,6 +4,7 @@ import com.datn.pc_store.common.dto.PageResponse;
 import com.datn.pc_store.common.exception.DuplicateResourceException;
 import com.datn.pc_store.common.exception.ResourceNotFoundException;
 import com.datn.pc_store.common.util.PaginationUtils;
+import com.datn.pc_store.common.util.SecurityUtils;
 import com.datn.pc_store.modules.auth.service.RefreshTokenService;
 import com.datn.pc_store.modules.systemlog.dto.SystemLogCreateCommand;
 import com.datn.pc_store.modules.systemlog.enums.SystemLogAction;
@@ -18,6 +19,7 @@ import com.datn.pc_store.modules.user.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Pageable;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -100,6 +102,14 @@ public class UserService {
 
     @Transactional
     public UserResponse createUser(UserCreateRequest req) {
+        if (SecurityUtils.getCurrentAuthentication().isPresent() && !SecurityUtils.hasRole("ADMIN")) {
+            if (req.getRole() != null && req.getRole() != RoleType.CUSTOMER) {
+                throw new AccessDeniedException("Nhân viên bán hàng chỉ được phép tạo tài khoản Khách hàng (CUSTOMER).");
+            }
+            if (req.getStatus() != null && req.getStatus() != UserStatus.ACTIVE) {
+                throw new AccessDeniedException("Nhân viên bán hàng chỉ được phép tạo tài khoản ở trạng thái hoạt động (ACTIVE).");
+            }
+        }
         if (userRepository.existsByUsername(req.getUsername())) {
             throw new DuplicateResourceException("Người dùng", "username", req.getUsername());
         }

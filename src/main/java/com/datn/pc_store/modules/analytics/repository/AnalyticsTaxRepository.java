@@ -43,16 +43,21 @@ public interface AnalyticsTaxRepository extends JpaRepository<Invoice, Long> {
             i.id AS invoiceId,
             i.code AS invoiceCode,
             i.invoice_date AS invoiceDate,
-            o.code AS orderCode,
-            COALESCE(u.full_name, 'Khách vãng lai') AS customerName,
-            COALESCE(u.phone_number, 'N/A') AS customerPhone,
+            COALESCE(o.code, wr.request_code, 'N/A') AS orderCode,
+            COALESCE(uo.full_name, uwr.full_name, 'Khách vãng lai') AS customerName,
+            COALESCE(uo.phone_number, uwr.phone_number, 'N/A') AS customerPhone,
             i.total_amount AS totalAmount,
             i.discount_amount AS discountAmount,
             i.amount AS amount,
-            i.status AS statusVal
+            i.status AS statusVal,
+            CASE WHEN i.warranty_request_id IS NOT NULL THEN 'WARRANTY' ELSE 'ORDER' END AS sourceType,
+            i.order_id AS orderId,
+            i.warranty_request_id AS warrantyRequestId
         FROM invoices i
-        JOIN orders o ON i.order_id = o.id
-        LEFT JOIN users u ON o.user_id = u.id
+        LEFT JOIN orders o ON i.order_id = o.id
+        LEFT JOIN users uo ON o.user_id = uo.id
+        LEFT JOIN warranty_request wr ON i.warranty_request_id = wr.id
+        LEFT JOIN users uwr ON wr.customer_id = uwr.id
         WHERE i.status = 2 
           AND i.invoice_date >= :fromTime 
           AND i.invoice_date <= :toTime
@@ -74,16 +79,21 @@ public interface AnalyticsTaxRepository extends JpaRepository<Invoice, Long> {
             i.id AS invoiceId,
             i.code AS invoiceCode,
             i.invoice_date AS invoiceDate,
-            o.code AS orderCode,
-            COALESCE(u.full_name, 'Khách vãng lai') AS customerName,
-            COALESCE(u.phone_number, 'N/A') AS customerPhone,
+            COALESCE(o.code, wr.request_code, 'N/A') AS orderCode,
+            COALESCE(uo.full_name, uwr.full_name, 'Khách vãng lai') AS customerName,
+            COALESCE(uo.phone_number, uwr.phone_number, 'N/A') AS customerPhone,
             i.total_amount AS totalAmount,
             i.discount_amount AS discountAmount,
             i.amount AS amount,
-            i.status AS statusVal
+            i.status AS statusVal,
+            CASE WHEN i.warranty_request_id IS NOT NULL THEN 'WARRANTY' ELSE 'ORDER' END AS sourceType,
+            i.order_id AS orderId,
+            i.warranty_request_id AS warrantyRequestId
         FROM invoices i
-        JOIN orders o ON i.order_id = o.id
-        LEFT JOIN users u ON o.user_id = u.id
+        LEFT JOIN orders o ON i.order_id = o.id
+        LEFT JOIN users uo ON o.user_id = uo.id
+        LEFT JOIN warranty_request wr ON i.warranty_request_id = wr.id
+        LEFT JOIN users uwr ON wr.customer_id = uwr.id
         WHERE i.status = 2 
           AND i.invoice_date >= :fromTime 
           AND i.invoice_date <= :toTime

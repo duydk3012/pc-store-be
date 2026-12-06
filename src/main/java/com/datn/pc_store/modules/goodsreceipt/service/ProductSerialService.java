@@ -9,18 +9,22 @@ import com.datn.pc_store.modules.goodsreceipt.entity.ProductSerial;
 import com.datn.pc_store.modules.goodsreceipt.enums.ProductSerialStatus;
 import com.datn.pc_store.modules.goodsreceipt.mapper.GoodsReceiptMapper;
 import com.datn.pc_store.modules.goodsreceipt.repository.ProductSerialRepository;
+import com.datn.pc_store.modules.order.repository.OrderItemSerialRepository;
 import com.datn.pc_store.modules.product.repository.ProductRepository;
+import com.datn.pc_store.modules.product.service.ProductStockService;
 import com.datn.pc_store.modules.suppliers.repository.SupplierRepository;
 import com.datn.pc_store.modules.systemlog.dto.SystemLogCreateCommand;
 import com.datn.pc_store.modules.systemlog.enums.SystemLogAction;
 import com.datn.pc_store.modules.systemlog.enums.SystemLogModule;
 import com.datn.pc_store.modules.systemlog.event.SystemLogPublisher;
+import com.datn.pc_store.modules.warranty.repository.WarrantyRequestRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -36,6 +40,9 @@ public class ProductSerialService {
     private final ProductRepository productRepository;
     private final SupplierRepository supplierRepository;
     private final SystemLogPublisher systemLogPublisher;
+    private final OrderItemSerialRepository orderItemSerialRepository;
+    private final WarrantyRequestRepository warrantyRequestRepository;
+    private final ProductStockService productStockService;
 
     @Transactional(readOnly = true)
     public ProductSerialResponse getBySerialNumber(String serialNumber) {
@@ -100,6 +107,10 @@ public class ProductSerialService {
         validateManualStatusChange(ps, newStatus);
         ps.setStatus(newStatus);
         ProductSerial saved = productSerialRepository.save(ps);
+        if (productStockService != null && saved.getProductId() != null
+                && (oldStatus == ProductSerialStatus.IN_STOCK || newStatus == ProductSerialStatus.IN_STOCK)) {
+            productStockService.syncProductStockStatus(List.of(saved.getProductId()));
+        }
         if (systemLogPublisher != null) {
             systemLogPublisher.publish(SystemLogCreateCommand.builder()
                     .module(SystemLogModule.PRODUCT_SERIAL)
@@ -130,11 +141,20 @@ public class ProductSerialService {
             return List.of();
         }
         List<ProductSerial> serials = productSerialRepository.lockActiveBySerialNumbers(cleanNumbers);
+        Set<Long> stockSyncProductIds = new HashSet<>();
         for (ProductSerial ps : serials) {
+            ProductSerialStatus oldStatus = ps.getStatus();
             validateManualStatusChange(ps, newStatus);
             ps.setStatus(newStatus);
+            if (ps.getProductId() != null
+                    && (oldStatus == ProductSerialStatus.IN_STOCK || newStatus == ProductSerialStatus.IN_STOCK)) {
+                stockSyncProductIds.add(ps.getProductId());
+            }
         }
         List<ProductSerial> saved = productSerialRepository.saveAll(serials);
+        if (productStockService != null && !stockSyncProductIds.isEmpty()) {
+            productStockService.syncProductStockStatus(stockSyncProductIds);
+        }
         if (systemLogPublisher != null && !saved.isEmpty()) {
             systemLogPublisher.publish(SystemLogCreateCommand.builder()
                     .module(SystemLogModule.PRODUCT_SERIAL)
@@ -161,6 +181,17 @@ public class ProductSerialService {
         }
         if (!WAREHOUSE_EDITABLE_STATUSES.contains(newStatus)) {
             throw new BadRequestException("Không thể chuyển thủ công serial sang trạng thái quy trình: " + newStatus);
+        }
+        if (ps.getStatus() == ProductSerialStatus.DEFECTIVE
+                && (newStatus == ProductSerialStatus.IN_STOCK || newStatus == ProductSerialStatus.GOOD_CONDITION)) {
+            boolean soldOrRetiredFromWarranty =
+                    (orderItemSerialRepository != null && orderItemSerialRepository.existsByProductSerialId(ps.getId()))
+                    || (warrantyRequestRepository != null && warrantyRequestRepository.existsByDefectiveSerialId(ps.getId()));
+            if (soldOrRetiredFromWarranty) {
+                throw new BadRequestException(
+                        "Serial lỗi thu hồi từ bảo hành đổi 1:1 chỉ được chuyển sang quy trình hoàn trả nhà cung cấp, không thể nhập lại kho bán mới."
+                );
+            }
         }
     }
 }

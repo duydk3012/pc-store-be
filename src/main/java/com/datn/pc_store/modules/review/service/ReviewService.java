@@ -63,8 +63,9 @@ public class ReviewService {
     @Transactional
     public void delete(Long productId, Long id, CustomUserDetails actor) {
         var review = findReview(productId, id);
-        boolean admin = actor.getAuthorities().stream().anyMatch(a -> "ROLE_ADMIN".equals(a.getAuthority()));
-        if (!admin && !review.getCustomerId().equals(actor.getId())) {
+        boolean moderator = actor.getAuthorities().stream()
+                .anyMatch(a -> "ROLE_ADMIN".equals(a.getAuthority()) || "ROLE_STAFF_SALES".equals(a.getAuthority()));
+        if (!moderator && !review.getCustomerId().equals(actor.getId())) {
             throw new AccessDeniedException("Bạn không có quyền xóa đánh giá này");
         }
         reviews.delete(review);
