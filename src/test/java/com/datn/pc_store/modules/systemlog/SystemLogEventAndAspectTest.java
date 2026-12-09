@@ -1,5 +1,9 @@
 package com.datn.pc_store.modules.systemlog;
 
+import com.datn.pc_store.modules.mining.controller.AdminMiningController;
+import com.datn.pc_store.modules.mining.dto.MiningRunRequest;
+import com.datn.pc_store.modules.mining.dto.MiningRunResponse;
+import com.datn.pc_store.modules.mining.enums.MiningModelType;
 import com.datn.pc_store.modules.systemlog.annotation.LogActivity;
 import com.datn.pc_store.modules.systemlog.annotation.SystemLogAspect;
 import com.datn.pc_store.modules.systemlog.dto.SystemLogCreateCommand;
@@ -126,6 +130,46 @@ class SystemLogEventAndAspectTest {
         assertEquals(555L, published.getResourceId());
         assertEquals("TAX-2026", published.getResourceCode());
         assertTrue(published.getDescription().contains("TAX-2026"));
+    }
+
+    @Test
+    @DisplayName("AdminMiningController.runMining & activateRun gắn @LogActivity chuẩn module SYSTEM / MINING_MODEL_RUN")
+    void adminMiningControllerMethodsHaveLogActivityAndPublishAuditEvents() throws Throwable {
+        Method runMethod = AdminMiningController.class.getMethod("runMining", MiningRunRequest.class);
+        LogActivity runLog = runMethod.getAnnotation(LogActivity.class);
+        assertNotNull(runLog);
+        assertEquals(SystemLogModule.SYSTEM, runLog.module());
+        assertEquals(SystemLogAction.CREATE, runLog.action());
+        assertEquals("MINING_MODEL_RUN", runLog.resourceType());
+
+        Method activateMethod = AdminMiningController.class.getMethod("activateRun", Long.class);
+        LogActivity activateLog = activateMethod.getAnnotation(LogActivity.class);
+        assertNotNull(activateLog);
+        assertEquals(SystemLogModule.SYSTEM, activateLog.module());
+        assertEquals(SystemLogAction.UPDATE, activateLog.action());
+        assertEquals("MINING_MODEL_RUN", activateLog.resourceType());
+
+        SystemLogPublisher publisher = new SystemLogPublisher(applicationEventPublisher);
+        @SuppressWarnings("unchecked")
+        ObjectProvider<SystemLogPublisher> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(publisher);
+        SystemLogAspect aspect = new SystemLogAspect(provider);
+
+        ResponseEntity<MiningRunResponse> runResponse = ResponseEntity.ok(
+                MiningRunResponse.builder().id(88L).modelType(MiningModelType.PRODUCT_CLUSTERING).build()
+        );
+        aspect.invoke(new MethodInvocation() {
+            @Override public Object[] getArguments() { return new Object[]{new MiningRunRequest()}; }
+            @Override public Object proceed() { return runResponse; }
+            @Override public Object getThis() { return new Object(); }
+            @Override public AccessibleObject getStaticPart() { return runMethod; }
+            @Override public Method getMethod() { return runMethod; }
+        });
+
+        ArgumentCaptor<SystemLogEvent> captor = ArgumentCaptor.forClass(SystemLogEvent.class);
+        verify(applicationEventPublisher).publishEvent(captor.capture());
+        assertEquals(88L, captor.getValue().getCommand().getResourceId());
+        assertEquals("MINING_MODEL_RUN", captor.getValue().getCommand().getResourceType());
     }
 
     public static class SampleController {

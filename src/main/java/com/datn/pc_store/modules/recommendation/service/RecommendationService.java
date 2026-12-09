@@ -19,8 +19,12 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 
 /**
@@ -35,6 +39,8 @@ public class RecommendationService {
     private static final Duration MODEL_TTL = Duration.ofMinutes(10);
     private static final int DEFAULT_LIMIT = 8;
     private static final int MAX_LIMIT = 24;
+    private static final int MAX_RECENT_IDS = 10;
+    private static final int MAX_CONTEXT_ITEMS = 20;
 
     private final RecommendationDataRepository dataRepository;
     private final RecommendationProperties recommendationProperties;
@@ -80,19 +86,88 @@ public class RecommendationService {
     }
 
     @Transactional(readOnly = true)
+    public List<RecommendedProductResponse> getItemsRecommendations(List<Long> productIds, Integer limit) {
+        HybridRecommendationModel model = getOrBuildModel();
+        int safeLimit = normalizeLimit(limit, 6);
+        if (productIds == null || productIds.isEmpty()) {
+            return model.recommendForCart(List.of(), safeLimit);
+        }
+        List<Long> sanitizedIds = productIds.stream()
+                .filter(Objects::nonNull)
+                .filter(model::containsProduct)
+                .distinct()
+                .limit(MAX_CONTEXT_ITEMS)
+                .toList();
+        return model.recommendForCart(sanitizedIds, safeLimit);
+    }
+
+    @Transactional(readOnly = true)
     public List<RecommendedProductResponse> getPersonalizedRecommendations(Long userId, Integer limit) {
+        return getPersonalizedRecommendations(userId, null, limit);
+    }
+
+    @Transactional(readOnly = true)
+    public List<RecommendedProductResponse> getPersonalizedRecommendations(
+            Long userId,
+            List<Long> recentIds,
+            Integer limit
+    ) {
         HybridRecommendationModel model = getOrBuildModel();
         int safeLimit = normalizeLimit(limit, 12);
+        Map<Long, Double> recentWeights = buildRecentWeights(recentIds, model);
+
         if (userId == null) {
-            return model.recommendTrending(safeLimit, null, "COLD_START_TRENDING");
+            if (recentWeights.isEmpty()) {
+                return model.recommendTrending(safeLimit, null, "COLD_START_TRENDING");
+            }
+            Set<Long> excluded = new HashSet<>(recentWeights.keySet());
+            List<RecommendedProductResponse> recs = model.recommendForUser(recentWeights, excluded, safeLimit);
+            if (recs.isEmpty()) {
+                return model.recommendTrending(safeLimit, null, "COLD_START_TRENDING");
+            }
+            return recs;
         }
+
         RecommendationDataRepository.UserInteractionProfile profile = dataRepository.loadUserInteractionProfile(
                 userId,
                 recommendationProperties.isExcludeSeedOrders(),
                 miningProperties.getDemoSeedMaxOrderId(),
                 miningProperties.getDemoSeedMaxReviewId()
         );
-        return model.recommendForUser(profile.interactionWeights(), profile.purchasedProductIds(), safeLimit);
+        Map<Long, Double> mergedWeights = new HashMap<>(profile.interactionWeights());
+        recentWeights.forEach((pid, w) -> mergedWeights.merge(pid, w, Double::sum));
+
+        if (mergedWeights.isEmpty()) {
+            return model.recommendTrending(safeLimit, null, "COLD_START_TRENDING");
+        }
+
+        Set<Long> excluded = new HashSet<>(profile.purchasedProductIds());
+        excluded.addAll(recentWeights.keySet());
+        List<RecommendedProductResponse> recs = model.recommendForUser(mergedWeights, excluded, safeLimit);
+        if (recs.isEmpty() && !recentWeights.isEmpty()) {
+            return model.recommendForUser(mergedWeights, profile.purchasedProductIds(), safeLimit);
+        }
+        return recs;
+    }
+
+    private Map<Long, Double> buildRecentWeights(List<Long> recentIds, HybridRecommendationModel model) {
+        Map<Long, Double> weights = new LinkedHashMap<>();
+        if (recentIds == null || recentIds.isEmpty()) {
+            return weights;
+        }
+        int idx = 0;
+        for (Long id : recentIds) {
+            if (id == null || weights.containsKey(id) || !model.containsProduct(id)) {
+                continue;
+            }
+            double w = Math.max(0.5, 1.2 - 0.08 * idx);
+            weights.put(id, w);
+            idx++;
+            if (idx >= MAX_RECENT_IDS) {
+                break;
+            }
+        }
+        return weights;
     }
 
     @Transactional(readOnly = true)
@@ -135,7 +210,7 @@ public class RecommendationService {
                 ? dataRepository.loadRealCompletedOrderBaskets(seedMaxOrderId)
                 : Map.of();
 
-        int warmUsers = dataRepository.countWarmUsers(excludeSeed, seedMaxOrderId);
+        int warmUsers = dataRepository.countWarmUsers(excludeSeed, seedMaxOrderId, seedMaxReviewId);
 
         HybridRecommendationModel model = HybridRecommendationModel.buildUnified(
                 products,

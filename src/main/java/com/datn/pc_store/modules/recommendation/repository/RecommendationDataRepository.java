@@ -307,6 +307,10 @@ public class RecommendationDataRepository {
     }
 
     public int countWarmUsers(boolean excludeSeedOrders, long demoSeedMaxOrderId) {
+        return countWarmUsers(excludeSeedOrders, demoSeedMaxOrderId, 30200L);
+    }
+
+    public int countWarmUsers(boolean excludeSeedOrders, long demoSeedMaxOrderId, long demoSeedMaxReviewId) {
         String sql = excludeSeedOrders
                 ? """
                   SELECT COUNT(DISTINCT uid) FROM (
@@ -315,6 +319,8 @@ public class RecommendationDataRepository {
                       SELECT customer_id AS uid FROM product_favorites
                       UNION
                       SELECT customer_id AS uid FROM carts WHERE quantity > 0
+                      UNION
+                      SELECT customer_id AS uid FROM product_reviews WHERE rating >= 4 AND id > ?
                   ) t
                   """
                 : """
@@ -330,7 +336,7 @@ public class RecommendationDataRepository {
                   """;
 
         Integer count = excludeSeedOrders
-                ? jdbcTemplate.queryForObject(sql, Integer.class, demoSeedMaxOrderId)
+                ? jdbcTemplate.queryForObject(sql, Integer.class, demoSeedMaxOrderId, demoSeedMaxReviewId)
                 : jdbcTemplate.queryForObject(sql, Integer.class);
         return count != null ? count : 0;
     }

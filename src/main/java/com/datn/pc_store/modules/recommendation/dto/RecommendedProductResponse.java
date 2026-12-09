@@ -16,34 +16,34 @@ import lombok.Setter;
 @Schema(description = "Sản phẩm được đề xuất bởi hệ thống gợi ý kèm điểm số và lý do")
 public class RecommendedProductResponse {
 
-    @Schema(description = "ID sản phẩm", example = "30001")
+    @Schema(description = "ID sản phẩm", example = "260")
     private Long id;
 
-    @Schema(description = "Tên sản phẩm", example = "Laptop Lenovo Legion Slim 7")
+    @Schema(description = "Tên sản phẩm", example = "CPU AMD Ryzen 5 5600GT")
     private String name;
 
-    @Schema(description = "Mã sản phẩm", example = "LAP-0001")
+    @Schema(description = "Mã sản phẩm", example = "NC-26176")
     private String code;
 
-    @Schema(description = "Slug sản phẩm", example = "laptop-lenovo-legion-slim-7")
+    @Schema(description = "Slug sản phẩm", example = "cpu-amd-ryzen-5-5600gt")
     private String slug;
 
-    @Schema(description = "Giá bán hiện tại (VNĐ)", example = "39660000")
+    @Schema(description = "Giá bán hiện tại (VNĐ)", example = "3690000")
     private Long price;
 
     @Schema(description = "Đường dẫn ảnh sản phẩm")
     private String imageUrl;
 
-    @Schema(description = "ID thương hiệu", example = "10008")
+    @Schema(description = "ID thương hiệu", example = "10002")
     private Long brandId;
 
-    @Schema(description = "Tên thương hiệu", example = "Lenovo")
+    @Schema(description = "Tên thương hiệu", example = "AMD")
     private String brandName;
 
-    @Schema(description = "ID danh mục chính", example = "30007")
+    @Schema(description = "ID danh mục chính", example = "10009")
     private Long primaryCategoryId;
 
-    @Schema(description = "Tên danh mục chính", example = "Laptop Gaming")
+    @Schema(description = "Tên danh mục chính", example = "CPU - Bộ vi xử lý")
     private String primaryCategoryName;
 
     @Schema(description = "Loại sản phẩm", example = "OTHER")

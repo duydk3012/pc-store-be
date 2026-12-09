@@ -1,5 +1,6 @@
 package com.datn.pc_store.modules.mining.controller;
 
+import com.datn.pc_store.common.dto.PageResponse;
 import com.datn.pc_store.common.util.SecurityUtils;
 import com.datn.pc_store.modules.mining.dto.AssociationRuleResponse;
 import com.datn.pc_store.modules.mining.dto.CustomerClusterSummaryResponse;
@@ -10,6 +11,9 @@ import com.datn.pc_store.modules.mining.dto.SequentialPatternResponse;
 import com.datn.pc_store.modules.mining.enums.MiningDataOrigin;
 import com.datn.pc_store.modules.mining.enums.MiningModelType;
 import com.datn.pc_store.modules.mining.service.MiningOrchestratorService;
+import com.datn.pc_store.modules.systemlog.annotation.LogActivity;
+import com.datn.pc_store.modules.systemlog.enums.SystemLogAction;
+import com.datn.pc_store.modules.systemlog.enums.SystemLogModule;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -35,6 +39,12 @@ public class AdminMiningController {
     private final MiningOrchestratorService miningOrchestratorService;
 
     @PostMapping("/run")
+    @LogActivity(
+            module = SystemLogModule.SYSTEM,
+            action = SystemLogAction.CREATE,
+            resourceType = "MINING_MODEL_RUN",
+            description = "Thực thi thuật toán khai phá dữ liệu SPMF"
+    )
     @Operation(
             summary = "Thực thi thuật toán khai phá dữ liệu SPMF",
             description = "Chạy 1 trong 4 pipeline: PRODUCT_CLUSTERING (100% catalog thật), ASSOCIATION_RULE (FP-Growth), SEQUENTIAL_PATTERN (PrefixSpan), RFM_CLUSTERING (K-Means). Hỗ trợ tách biệt dataOrigin = REAL vs DEMO_BENCHMARK."
@@ -55,6 +65,12 @@ public class AdminMiningController {
     }
 
     @PostMapping("/runs/{id}/activate")
+    @LogActivity(
+            module = SystemLogModule.SYSTEM,
+            action = SystemLogAction.UPDATE,
+            resourceType = "MINING_MODEL_RUN",
+            description = "Kích hoạt phiên bản mô hình khai phá dữ liệu SPMF"
+    )
     @Operation(
             summary = "Kích hoạt hoặc Rollback phiên bản mô hình khai phá (Zero-Downtime)",
             description = "Đặt run được chọn thành is_active = 1 cho modelType tương ứng và tự động làm mới cache của RecommendationService."
@@ -65,13 +81,31 @@ public class AdminMiningController {
 
     @GetMapping("/product-clusters")
     @Operation(
-            summary = "Tra cứu kết quả phân cụm 469 sản phẩm thật (SPMF AlgoKMeans)",
+            summary = "Tra cứu kết quả phân cụm sản phẩm thật theo giá & cấu hình (SPMF AlgoKMeans)",
             description = "Trả về 4 phân khúc giá & cấu hình kỹ thuật kèm giá min/avg/max, Silhouette Score và sản phẩm đại diện."
     )
     public ResponseEntity<ProductClusterSummaryResponse> getProductClusters(
             @Parameter(description = "ID phiên chạy (bỏ trống để lấy phiên active hiện tại)") @RequestParam(required = false) Long runId
     ) {
         return ResponseEntity.ok(miningOrchestratorService.getProductClustersSummary(runId));
+    }
+
+    @GetMapping("/product-clusters/items")
+    @Operation(
+            summary = "Tra cứu danh sách sản phẩm đã phân cụm có phân trang & bộ lọc",
+            description = "Hỗ trợ lọc theo runId, clusterId, categoryId và từ khóa tên/mã sản phẩm trên toàn bộ sản phẩm đã phân cụm."
+    )
+    public ResponseEntity<PageResponse<ProductClusterSummaryResponse.ProductClusterSample>> getProductClusterItems(
+            @Parameter(description = "ID phiên chạy (bỏ trống để lấy phiên active hiện tại)") @RequestParam(required = false) Long runId,
+            @Parameter(description = "ID cụm phân khúc (0..K-1)") @RequestParam(required = false) Integer clusterId,
+            @Parameter(description = "ID danh mục sản phẩm") @RequestParam(required = false) Long categoryId,
+            @Parameter(description = "Từ khóa tìm theo tên hoặc mã sản phẩm") @RequestParam(required = false) String keyword,
+            @Parameter(description = "Chỉ số trang (bắt đầu từ 0, mặc định 0)") @RequestParam(required = false, defaultValue = "0") Integer page,
+            @Parameter(description = "Kích thước trang (1..100, mặc định 20)") @RequestParam(required = false, defaultValue = "20") Integer size
+    ) {
+        return ResponseEntity.ok(
+                miningOrchestratorService.getProductClusterItems(runId, clusterId, categoryId, keyword, page, size)
+        );
     }
 
     @GetMapping("/association-rules")

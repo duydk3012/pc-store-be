@@ -26,6 +26,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -71,8 +72,8 @@ class RecommendationServiceTest {
         when(dataRepository.loadActiveProductClusters()).thenReturn(Map.of(30001L, "Phân khúc Cao cấp", 30002L, "Phân khúc Cao cấp"));
         when(dataRepository.loadActiveAssociationRules(anyBoolean()))
                 .thenReturn(new RecommendationDataRepository.ActiveMiningRulesSnapshot(List.of(), "NONE", 0));
-        when(dataRepository.loadRealCompletedOrderBaskets(anyLong())).thenReturn(Map.of());
-        when(dataRepository.countWarmUsers(anyBoolean(), anyLong())).thenReturn(0);
+        lenient().when(dataRepository.loadRealCompletedOrderBaskets(anyLong())).thenReturn(Map.of());
+        lenient().when(dataRepository.countWarmUsers(anyBoolean(), anyLong(), anyLong())).thenReturn(0);
     }
 
     @Test
@@ -114,12 +115,82 @@ class RecommendationServiceTest {
     }
 
     @Test
-    @DisplayName("Khách vãng lai (userId = null) nhận kết quả COLD_START_TRENDING theo rating thật từ dataset")
+    @DisplayName("Khách vãng lai (userId = null) không có recentIds nhận COLD_START_TRENDING theo rating thật từ dataset")
     void guestUserGetsColdStartTrending() {
         List<RecommendedProductResponse> recs = recommendationService.getPersonalizedRecommendations(null, 5);
 
         assertThat(recs).hasSize(3);
         assertThat(recs).allMatch(r -> "COLD_START_TRENDING".equals(r.getStrategy()));
         assertThat(recs.get(0).getAverageRating()).isGreaterThan(4.0);
+    }
+
+    @Test
+    @DisplayName("Khách vãng lai có recentIds nhận PERSONALIZED_HYBRID, ưu tiên tương đồng cấu hình và loại chính recentIds")
+    void guestUserWithRecentIdsGetsPersonalizedHybrid() {
+        List<RecommendedProductResponse> recs = recommendationService.getPersonalizedRecommendations(null, List.of(30001L), 5);
+
+        assertThat(recs).isNotEmpty();
+        assertThat(recs).allMatch(r -> "PERSONALIZED_HYBRID".equals(r.getStrategy()));
+        assertThat(recs.get(0).getId()).isEqualTo(30002L);
+        assertThat(recs).extracting(RecommendedProductResponse::getId).doesNotContain(30001L);
+    }
+
+    @Test
+    @DisplayName("for-items kiểm tra đồng thời tương thích phần cứng cho toàn bộ linh kiện đã chọn và fallback khi rỗng")
+    void forItemsChecksHardwareCompatibilityAcrossAllSelectedItems() {
+        List<ProductFeatureRecord> hardwareCatalog = List.of(
+                new ProductFeatureRecord(
+                        260L, "CPU AMD Ryzen 7 9800X3D", "CPU-AM5", "cpu-am5",
+                        12_000_000L, "https://img/cpu.jpg",
+                        "Socket: AM5; Chuẩn RAM hỗ trợ: DDR5",
+                        ProductType.OTHER, 10002L, "AMD", 10009L, "CPU - Bộ vi xử lý", 10028L,
+                        Set.of(10009L, 10028L), 5, 4.9, 10, 0
+                ),
+                new ProductFeatureRecord(
+                        345L, "Mainboard MSI B650M GAMING PLUS WIFI", "MB-AM5", "mb-am5",
+                        4_200_000L, "https://img/mb-am5.jpg",
+                        "Socket: AM5; Chuẩn RAM hỗ trợ: DDR5; Kích thước: mATX",
+                        ProductType.OTHER, 10003L, "MSI", 10010L, "Mainboard - Bo mạch chủ", 10028L,
+                        Set.of(10010L, 10028L), 5, 4.8, 10, 0
+                ),
+                new ProductFeatureRecord(
+                        599L, "Mainboard Gigabyte B760M LGA1700", "MB-1700", "mb-1700",
+                        3_390_000L, "https://img/mb-1700.jpg",
+                        "Socket: LGA1700; Chuẩn RAM hỗ trợ: DDR5; Kích thước: mATX",
+                        ProductType.OTHER, 10004L, "Gigabyte", 10010L, "Mainboard - Bo mạch chủ", 10028L,
+                        Set.of(10010L, 10028L), 5, 4.7, 10, 0
+                ),
+                new ProductFeatureRecord(
+                        628L, "RAM GSKILL DDR5 32GB", "RAM-DDR5", "ram-ddr5",
+                        2_900_000L, "https://img/ram5.jpg",
+                        "Chuẩn RAM (Memory Type): DDR5; Loại RAM (Form Factor): U-DIMM",
+                        ProductType.OTHER, 10005L, "G.Skill", 10011L, "RAM - Bộ nhớ trong", 10028L,
+                        Set.of(10011L, 10028L), 5, 4.8, 10, 0
+                ),
+                new ProductFeatureRecord(
+                        629L, "RAM Corsair DDR4 16GB", "RAM-DDR4", "ram-ddr4",
+                        990_000L, "https://img/ram4.jpg",
+                        "Chuẩn RAM (Memory Type): DDR4; Loại RAM (Form Factor): U-DIMM",
+                        ProductType.OTHER, 10006L, "Corsair", 10011L, "RAM - Bộ nhớ trong", 10028L,
+                        Set.of(10011L, 10028L), 5, 4.6, 10, 0
+                )
+        );
+        when(dataRepository.loadActiveProducts(anyBoolean(), anyLong(), anyLong())).thenReturn(hardwareCatalog);
+        recommendationService.refreshModel();
+
+        List<RecommendedProductResponse> compatible = recommendationService.getItemsRecommendations(List.of(260L, 345L), 6);
+        assertThat(compatible).extracting(RecommendedProductResponse::getId).containsExactly(628L);
+        assertThat(compatible).allMatch(r -> "CART_COMPANION_COMPATIBLE".equals(r.getStrategy()));
+
+        List<RecommendedProductResponse> emptyFallback = recommendationService.getItemsRecommendations(List.of(), 4);
+        assertThat(emptyFallback).isNotEmpty();
+        assertThat(emptyFallback).allMatch(r -> "COLD_START_TRENDING".equals(r.getStrategy()));
+    }
+
+    @Test
+    @DisplayName("rebuildModelSynchronized truyền đủ ranh giới đơn hàng và review thật vào countWarmUsers")
+    void countWarmUsersIncludesRealReviewsAboveBoundary() {
+        recommendationService.refreshModel();
+        verify(dataRepository).countWarmUsers(true, 35002L, 30200L);
     }
 }
