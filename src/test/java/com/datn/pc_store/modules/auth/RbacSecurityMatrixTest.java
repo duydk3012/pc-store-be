@@ -280,8 +280,17 @@ class RbacSecurityMatrixTest {
         expectStatus(RoleType.MANAGER, HttpMethod.GET, "/api/analytics/tax/summary?year=2026", HttpStatus.OK);
         expectStatus(RoleType.MANAGER, HttpMethod.GET, "/api/admin/system-logs", HttpStatus.OK);
         expectStatus(RoleType.MANAGER, HttpMethod.GET, "/api/admin/mining/runs", HttpStatus.OK);
+        expectStatus(RoleType.ADMIN, HttpMethod.GET, "/api/admin/mining/product-clusters/items", HttpStatus.OK);
+        expectStatus(RoleType.MANAGER, HttpMethod.GET, "/api/admin/mining/product-clusters/items", HttpStatus.OK);
         expectStatus(RoleType.STAFF_SALES, HttpMethod.GET, "/api/admin/system-logs", HttpStatus.FORBIDDEN);
+        expectStatus(RoleType.STAFF_SALES, HttpMethod.GET, "/api/admin/mining/product-clusters/items", HttpStatus.FORBIDDEN);
+        expectStatus(RoleType.CUSTOMER, HttpMethod.GET, "/api/admin/mining/product-clusters/items", HttpStatus.FORBIDDEN);
         expectStatus(RoleType.STAFF_TECH, HttpMethod.GET, "/api/admin/mining/runs", HttpStatus.FORBIDDEN);
+
+        // Recommendation storefront & cart permissions
+        expectStatus(null, HttpMethod.GET, "/api/recommendations/for-items?productIds=260,599", HttpStatus.OK);
+        expectStatus(null, HttpMethod.GET, "/api/recommendations/for-cart", HttpStatus.UNAUTHORIZED);
+        expectStatus(RoleType.CUSTOMER, HttpMethod.GET, "/api/recommendations/for-cart", HttpStatus.OK);
     }
 
     @Configuration
@@ -379,7 +388,10 @@ class RbacSecurityMatrixTest {
                 "/api/admin/warranty-requests", "/api/admin/warranty-policies",
                 "/api/warranties", "/api/warranties/lookup/{sn}", "/api/warranties/my",
                 "/api/deliveries", "/api/deliveries/by-resource/{type}/{id}",
-                "/api/admin/mining/runs"
+                "/api/admin/mining/runs",
+                "/api/admin/mining/product-clusters/items",
+                "/api/recommendations/for-items",
+                "/api/recommendations/for-cart"
         })
         public String handleGet() {
             return "ok";

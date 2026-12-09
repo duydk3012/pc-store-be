@@ -19,6 +19,7 @@ import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -460,6 +461,99 @@ public class MiningRepository {
         );
     }
 
+    public long countProductClusterItems(Long runId, Integer clusterId, Long categoryId, String keyword) {
+        StringBuilder sql = new StringBuilder("SELECT COUNT(*) ");
+        List<Object> params = new ArrayList<>();
+        appendProductClusterItemFromAndWhere(sql, params, runId, clusterId, categoryId, keyword);
+        Long count = jdbcTemplate.queryForObject(sql.toString(), Long.class, params.toArray());
+        return count != null ? count : 0L;
+    }
+
+    public List<ProductClusterItemDetailRow> findProductClusterItemsPaged(
+            Long runId,
+            Integer clusterId,
+            Long categoryId,
+            String keyword,
+            int limit,
+            int offset
+    ) {
+        StringBuilder sql = new StringBuilder(
+                """
+                SELECT mpc.product_id,
+                       COALESCE(p.name, CONCAT('SP #', mpc.product_id)) AS product_name,
+                       COALESCE(p.code, '') AS product_code,
+                       COALESCE(c.name, 'Khác') AS category_name,
+                       mpc.cluster_id,
+                       mpc.cluster_label,
+                       mpc.price_vnd,
+                       mpc.spec_score,
+                       mpc.silhouette_sample
+                """
+        );
+        List<Object> params = new ArrayList<>();
+        appendProductClusterItemFromAndWhere(sql, params, runId, clusterId, categoryId, keyword);
+        sql.append(" ORDER BY mpc.cluster_id ASC, mpc.price_vnd DESC, mpc.product_id ASC LIMIT ? OFFSET ?");
+        params.add(limit);
+        params.add(offset);
+
+        return jdbcTemplate.query(
+                sql.toString(),
+                (rs, rowNum) -> new ProductClusterItemDetailRow(
+                        rs.getLong("product_id"),
+                        rs.getString("product_name"),
+                        rs.getString("product_code"),
+                        rs.getString("category_name"),
+                        rs.getInt("cluster_id"),
+                        rs.getString("cluster_label"),
+                        rs.getLong("price_vnd"),
+                        rs.getDouble("spec_score"),
+                        rs.getDouble("silhouette_sample")
+                ),
+                params.toArray()
+        );
+    }
+
+    private void appendProductClusterItemFromAndWhere(
+            StringBuilder sql,
+            List<Object> params,
+            Long runId,
+            Integer clusterId,
+            Long categoryId,
+            String keyword
+    ) {
+        sql.append(
+                """
+                FROM mining_product_clusters mpc
+                LEFT JOIN products p ON p.id = mpc.product_id
+                LEFT JOIN (
+                    SELECT product_id, MIN(category_id) AS category_id
+                    FROM category_products
+                    WHERE is_primary = 1
+                    GROUP BY product_id
+                ) cp ON cp.product_id = mpc.product_id
+                LEFT JOIN categories c ON c.id = cp.category_id
+                WHERE mpc.run_id = ?
+                """
+        );
+        params.add(runId);
+
+        if (clusterId != null) {
+            sql.append(" AND mpc.cluster_id = ?");
+            params.add(clusterId);
+        }
+        if (categoryId != null) {
+            sql.append(" AND (cp.category_id = ? OR c.parent_id = ?)");
+            params.add(categoryId);
+            params.add(categoryId);
+        }
+        if (keyword != null && !keyword.isBlank()) {
+            String pattern = "%" + keyword.trim().toLowerCase(Locale.ROOT) + "%";
+            sql.append(" AND (LOWER(COALESCE(p.name, '')) LIKE ? OR LOWER(COALESCE(p.code, '')) LIKE ?)");
+            params.add(pattern);
+            params.add(pattern);
+        }
+    }
+
     public List<AssociationRuleRow> findAssociationRulesByRunId(Long runId, Double minLift, Double minConfidence, int limit) {
         StringBuilder sql = new StringBuilder(
                 """
@@ -580,6 +674,8 @@ public class MiningRepository {
     public record SequentialPatternInsertRow(SequenceGranularity granularity, String sequenceJson, int supportCount, double supportRatio) {}
     public record CustomerClusterInsertRow(Long userId, int clusterId, String clusterLabel, int recencyDays, int frequency, long monetary, double silhouetteSample) {}
     public record ProductClusterRow(Long productId, int clusterId, String clusterLabel, long priceVnd, double specScore, double silhouetteSample) {}
+    public record ProductClusterItemDetailRow(Long productId, String productName, String productCode, String categoryName,
+                                              int clusterId, String clusterLabel, long priceVnd, double specScore, double silhouetteSample) {}
     public record AssociationRuleRow(Long id, Long runId, String antecedentIdsJson, String consequentIdsJson, double support, double confidence, double lift, int occurrenceCount) {}
     public record SequentialPatternRow(Long id, Long runId, SequenceGranularity granularity, String sequenceJson, int supportCount, double supportRatio) {}
     public record CustomerClusterDetailRow(Long userId, String username, String fullName, int clusterId, String clusterLabel, int recencyDays, int frequency, long monetary, double silhouetteSample) {}

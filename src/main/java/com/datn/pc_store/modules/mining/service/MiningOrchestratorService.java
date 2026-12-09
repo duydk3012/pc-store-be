@@ -1,5 +1,6 @@
 package com.datn.pc_store.modules.mining.service;
 
+import com.datn.pc_store.common.dto.PageResponse;
 import com.datn.pc_store.common.exception.BadRequestException;
 import com.datn.pc_store.common.exception.ResourceNotFoundException;
 import com.datn.pc_store.modules.mining.dto.AssociationRuleResponse;
@@ -160,6 +161,8 @@ public class MiningOrchestratorService {
                                 .productName(b != null ? b.name() : "SP #" + m.productId())
                                 .productCode(b != null ? b.code() : "")
                                 .categoryName(b != null ? b.categoryName() : "")
+                                .clusterId(m.clusterId())
+                                .clusterLabel(m.clusterLabel())
                                 .priceVnd(m.priceVnd())
                                 .specScore(m.specScore())
                                 .silhouetteSample(m.silhouetteSample())
@@ -190,6 +193,68 @@ public class MiningOrchestratorService {
                 .totalProducts(rows.size())
                 .globalSilhouetteScore(globalSil)
                 .clusters(groups)
+                .build();
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<ProductClusterSummaryResponse.ProductClusterSample> getProductClusterItems(
+            Long runId,
+            Integer clusterId,
+            Long categoryId,
+            String keyword,
+            Integer page,
+            Integer size
+    ) {
+        int safePage = (page == null || page < 0) ? 0 : page;
+        int safeSize = (size == null || size <= 0) ? 20 : Math.min(size, 100);
+
+        Optional<MiningRepository.MiningRunRecord> runOpt = resolveRun(runId, MiningModelType.PRODUCT_CLUSTERING);
+        if (runOpt.isEmpty()) {
+            return PageResponse.<ProductClusterSummaryResponse.ProductClusterSample>builder()
+                    .content(List.of())
+                    .pageNumber(safePage)
+                    .pageSize(safeSize)
+                    .totalElements(0L)
+                    .totalPages(0)
+                    .first(safePage == 0)
+                    .last(true)
+                    .empty(true)
+                    .build();
+        }
+
+        Long targetRunId = runOpt.get().id();
+        long total = miningRepository.countProductClusterItems(targetRunId, clusterId, categoryId, keyword);
+        int totalPages = total == 0 ? 0 : (int) Math.ceil((double) total / safeSize);
+        long offsetLong = (long) safePage * safeSize;
+
+        List<ProductClusterSummaryResponse.ProductClusterSample> content = List.of();
+        if (total > 0 && offsetLong < total) {
+            content = miningRepository.findProductClusterItemsPaged(
+                            targetRunId, clusterId, categoryId, keyword, safeSize, (int) offsetLong
+                    ).stream()
+                    .map(row -> ProductClusterSummaryResponse.ProductClusterSample.builder()
+                            .productId(row.productId())
+                            .productName(row.productName())
+                            .productCode(row.productCode())
+                            .categoryName(row.categoryName())
+                            .clusterId(row.clusterId())
+                            .clusterLabel(row.clusterLabel())
+                            .priceVnd(row.priceVnd())
+                            .specScore(row.specScore())
+                            .silhouetteSample(row.silhouetteSample())
+                            .build())
+                    .toList();
+        }
+
+        return PageResponse.<ProductClusterSummaryResponse.ProductClusterSample>builder()
+                .content(content)
+                .pageNumber(safePage)
+                .pageSize(safeSize)
+                .totalElements(total)
+                .totalPages(totalPages)
+                .first(safePage == 0)
+                .last(totalPages == 0 || safePage >= totalPages - 1)
+                .empty(content.isEmpty())
                 .build();
     }
 

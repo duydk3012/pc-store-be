@@ -1,10 +1,13 @@
 package com.datn.pc_store.modules.mining;
 
+import com.datn.pc_store.common.dto.PageResponse;
+import com.datn.pc_store.common.exception.BadRequestException;
 import com.datn.pc_store.modules.mining.adapter.SilhouetteScorer;
 import com.datn.pc_store.modules.mining.adapter.SpmfIdMapper;
 import com.datn.pc_store.modules.mining.adapter.SpmfTempFileScope;
 import com.datn.pc_store.modules.mining.adapter.ZScoreNormalizer;
 import com.datn.pc_store.modules.mining.config.MiningProperties;
+import com.datn.pc_store.modules.mining.dto.ProductClusterSummaryResponse;
 import com.datn.pc_store.modules.mining.enums.MiningDataOrigin;
 import com.datn.pc_store.modules.mining.enums.MiningModelType;
 import com.datn.pc_store.modules.mining.enums.MiningRunStatus;
@@ -12,6 +15,7 @@ import com.datn.pc_store.modules.mining.enums.SequenceGranularity;
 import com.datn.pc_store.modules.mining.repository.MiningRepository;
 import com.datn.pc_store.modules.mining.service.AssociationMiningService;
 import com.datn.pc_store.modules.mining.service.CustomerClusteringService;
+import com.datn.pc_store.modules.mining.service.MiningOrchestratorService;
 import com.datn.pc_store.modules.mining.service.ProductClusteringService;
 import com.datn.pc_store.modules.mining.service.SequentialMiningService;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -21,12 +25,15 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.context.ApplicationEventPublisher;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -226,5 +233,61 @@ class SpmfAdaptersAndMiningServicesTest {
 
         assertThat(runId).isEqualTo(401L);
         verify(miningRepository).finishRun(eq(401L), eq(MiningRunStatus.SKIPPED_INSUFFICIENT_DATA), eq(0), anyString(), anyString());
+    }
+
+    @Test
+    @DisplayName("MiningOrchestratorService.getProductClusterItems hỗ trợ phân trang, lọc và xử lý runId không hợp lệ")
+    void getProductClusterItemsReturnsPagedResponse() {
+        ProductClusteringService productSvc = org.mockito.Mockito.mock(ProductClusteringService.class);
+        AssociationMiningService assocSvc = org.mockito.Mockito.mock(AssociationMiningService.class);
+        SequentialMiningService seqSvc = org.mockito.Mockito.mock(SequentialMiningService.class);
+        CustomerClusteringService rfmSvc = org.mockito.Mockito.mock(CustomerClusteringService.class);
+        ApplicationEventPublisher publisher = org.mockito.Mockito.mock(ApplicationEventPublisher.class);
+        MiningOrchestratorService orchestrator = new MiningOrchestratorService(
+                miningRepository, productSvc, assocSvc, seqSvc, rfmSvc, publisher, objectMapper
+        );
+
+        // 1. Chưa có phiên active -> trả PageResponse rỗng
+        when(miningRepository.findActiveRun(MiningModelType.PRODUCT_CLUSTERING)).thenReturn(Optional.empty());
+        PageResponse<ProductClusterSummaryResponse.ProductClusterSample> emptyPage =
+                orchestrator.getProductClusterItems(null, null, null, null, 0, 20);
+        assertThat(emptyPage.isEmpty()).isTrue();
+        assertThat(emptyPage.getTotalElements()).isZero();
+
+        // 2. Có phiên active -> phân trang & map clusterId, clusterLabel
+        MiningRepository.MiningRunRecord activeRun = new MiningRepository.MiningRunRecord(
+                10L, MiningModelType.PRODUCT_CLUSTERING, "SPMF AlgoKMeans", MiningDataOrigin.REAL,
+                "{}", "{}", 25, MiningRunStatus.SUCCESS, true, "OK",
+                Instant.now(), Instant.now(), 10001L
+        );
+        when(miningRepository.findActiveRun(MiningModelType.PRODUCT_CLUSTERING)).thenReturn(Optional.of(activeRun));
+        when(miningRepository.countProductClusterItems(10L, 1, 10009L, "ryzen")).thenReturn(25L);
+        when(miningRepository.findProductClusterItemsPaged(10L, 1, 10009L, "ryzen", 20, 0))
+                .thenReturn(List.of(new MiningRepository.ProductClusterItemDetailRow(
+                        260L, "CPU AMD Ryzen 5 5600GT", "NC-26176", "CPU - Bộ vi xử lý",
+                        1, "Phân khúc Tầm trung", 3_690_000L, 58.0, 0.4812
+                )));
+
+        PageResponse<ProductClusterSummaryResponse.ProductClusterSample> paged =
+                orchestrator.getProductClusterItems(null, 1, 10009L, "ryzen", 0, 20);
+        assertThat(paged.isEmpty()).isFalse();
+        assertThat(paged.getTotalElements()).isEqualTo(25L);
+        assertThat(paged.getTotalPages()).isEqualTo(2);
+        assertThat(paged.isFirst()).isTrue();
+        assertThat(paged.isLast()).isFalse();
+        assertThat(paged.getContent()).hasSize(1);
+        assertThat(paged.getContent().get(0).getClusterId()).isEqualTo(1);
+        assertThat(paged.getContent().get(0).getClusterLabel()).isEqualTo("Phân khúc Tầm trung");
+        assertThat(paged.getContent().get(0).getProductCode()).isEqualTo("NC-26176");
+
+        // 3. runId sai modelType -> ném BadRequestException
+        MiningRepository.MiningRunRecord wrongRun = new MiningRepository.MiningRunRecord(
+                99L, MiningModelType.ASSOCIATION_RULE, "FP-Growth", MiningDataOrigin.DEMO_BENCHMARK,
+                "{}", "{}", 10, MiningRunStatus.SUCCESS, false, "OK",
+                Instant.now(), Instant.now(), 10001L
+        );
+        when(miningRepository.findRunById(99L)).thenReturn(Optional.of(wrongRun));
+        assertThatThrownBy(() -> orchestrator.getProductClusterItems(99L, null, null, null, 0, 20))
+                .isInstanceOf(BadRequestException.class);
     }
 }

@@ -52,6 +52,8 @@ public class ProductClusterSummaryResponse {
         private String productName;
         private String productCode;
         private String categoryName;
+        private Integer clusterId;
+        private String clusterLabel;
         private long priceVnd;
         private double specScore;
         private double silhouetteSample;

@@ -30,7 +30,7 @@ import java.util.Map;
 
 /**
  * Pipeline 1: Phân cụm sản phẩm thật bằng SPMF AlgoKMeans + Z-Score + Silhouette Score.
- * Luôn chạy 100% trên dữ liệu Catalog thật (469 sản phẩm, không phụ thuộc đơn hàng giả).
+ * Luôn chạy 100% trên dữ liệu Catalog thật (toàn bộ sản phẩm catalog thật đạt ngưỡng giá thương mại (>= minClusterPriceVnd), không phụ thuộc đơn hàng giả).
  */
 @Slf4j
 @Service
