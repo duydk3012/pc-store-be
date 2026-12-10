@@ -14,6 +14,8 @@ public interface BuildingPcRepository extends JpaRepository<BuildingPc, Long> {
 
     List<BuildingPc> findByPcIdIn(Collection<Long> pcIds);
 
+    List<BuildingPc> findByProductIdIn(Collection<Long> productIds);
+
     @Modifying
     @Query("DELETE FROM BuildingPc b WHERE b.pcId = :pcId")
     void deleteByPcId(@Param("pcId") Long pcId);

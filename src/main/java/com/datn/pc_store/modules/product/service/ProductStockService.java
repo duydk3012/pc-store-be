@@ -3,8 +3,10 @@ package com.datn.pc_store.modules.product.service;
 import com.datn.pc_store.modules.goodsreceipt.enums.ProductSerialStatus;
 import com.datn.pc_store.modules.goodsreceipt.repository.ProductSerialRepository;
 import com.datn.pc_store.modules.order.repository.OrderItemRepository;
+import com.datn.pc_store.modules.product.entity.BuildingPc;
 import com.datn.pc_store.modules.product.entity.Product;
 import com.datn.pc_store.modules.product.enums.ProductStatus;
+import com.datn.pc_store.modules.product.repository.BuildingPcRepository;
 import com.datn.pc_store.modules.product.repository.ProductRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -13,13 +15,18 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 
 /**
  * Dịch vụ tính toán tồn kho khả dụng (availableStock) dựa trên serial IN_STOCK
- * trừ đi số lượng đã đặt trong các đơn hàng đang hoạt động (PENDING/CONFIRMED) chưa gán serial,
- * đồng thời đồng bộ tự động trạng thái ACTIVE <-> OUT_OF_STOCK của sản phẩm.
+ * trừ đi số lượng đã đặt trong các đơn hàng đang hoạt động (PENDING/CONFIRMED) chưa gán serial.
+ * Với sản phẩm PC có cấu hình linh kiện (building_pc), tồn kho khả dụng được tính theo tổ hợp linh kiện:
+ * min(floor(availableStock(component) / requiredQuantity)),
+ * đồng thời đồng bộ tự động trạng thái ACTIVE <-> OUT_OF_STOCK của cả linh kiện và bộ PC.
  */
 @Service
 @RequiredArgsConstructor
@@ -28,6 +35,7 @@ public class ProductStockService {
     private final ProductSerialRepository productSerialRepository;
     private final OrderItemRepository orderItemRepository;
     private final ProductRepository productRepository;
+    private final BuildingPcRepository buildingPcRepository;
 
     @Transactional(readOnly = true)
     public Map<Long, Integer> computeRawSellableStockMap(Collection<Long> productIds) {
@@ -36,9 +44,82 @@ public class ProductStockService {
         }
         List<Long> distinctIds = productIds.stream().distinct().toList();
 
+        Map<Long, List<BuildingPc>> pcComponentsMap = new HashMap<>();
+        if (buildingPcRepository != null) {
+            List<BuildingPc> links = buildingPcRepository.findByPcIdIn(distinctIds);
+            if (links != null) {
+                for (BuildingPc link : links) {
+                    if (link != null && link.getPcId() != null && link.getProductId() != null) {
+                        pcComponentsMap.computeIfAbsent(link.getPcId(), k -> new ArrayList<>()).add(link);
+                    }
+                }
+            }
+        }
+
+        Set<Long> leafProductIds = new LinkedHashSet<>();
+        Set<Long> componentIds = new LinkedHashSet<>();
+        for (Long pid : distinctIds) {
+            List<BuildingPc> components = pcComponentsMap.get(pid);
+            if (components != null && !components.isEmpty()) {
+                for (BuildingPc comp : components) {
+                    leafProductIds.add(comp.getProductId());
+                    componentIds.add(comp.getProductId());
+                }
+            } else {
+                leafProductIds.add(pid);
+            }
+        }
+
+        Map<Long, Integer> leafStockMap = computeLeafSellableStockMap(leafProductIds);
+
+        Map<Long, Product> componentProductMap = Map.of();
+        if (!componentIds.isEmpty() && productRepository != null) {
+            List<Product> compProducts = productRepository.findAllById(componentIds);
+            if (compProducts != null && !compProducts.isEmpty()) {
+                componentProductMap = compProducts.stream()
+                        .filter(p -> p != null && p.getId() != null)
+                        .collect(Collectors.toMap(Product::getId, p -> p, (a, b) -> a));
+            }
+        }
+
+        Map<Long, Integer> result = new HashMap<>();
+        for (Long pid : distinctIds) {
+            List<BuildingPc> components = pcComponentsMap.get(pid);
+            if (components != null && !components.isEmpty()) {
+                int maxPcCount = Integer.MAX_VALUE;
+                for (BuildingPc comp : components) {
+                    int requiredQty = comp.getQuantity() != null && comp.getQuantity() > 0 ? comp.getQuantity() : 1;
+                    Product compProduct = componentProductMap.get(comp.getProductId());
+                    if (compProduct != null && (compProduct.isDeleted() || compProduct.getStatus() == ProductStatus.INACTIVE)) {
+                        maxPcCount = 0;
+                        break;
+                    }
+                    int compAvailable = leafStockMap.getOrDefault(comp.getProductId(), 0);
+                    int possible = compAvailable / requiredQty;
+                    if (possible < maxPcCount) {
+                        maxPcCount = possible;
+                    }
+                    if (maxPcCount == 0) {
+                        break;
+                    }
+                }
+                result.put(pid, maxPcCount == Integer.MAX_VALUE ? 0 : Math.max(0, maxPcCount));
+            } else {
+                result.put(pid, leafStockMap.getOrDefault(pid, 0));
+            }
+        }
+        return result;
+    }
+
+    private Map<Long, Integer> computeLeafSellableStockMap(Collection<Long> leafIds) {
+        if (leafIds == null || leafIds.isEmpty()) {
+            return Map.of();
+        }
+        List<Long> distinctLeafIds = leafIds.stream().distinct().toList();
+
         Map<Long, Long> inStockMap = new HashMap<>();
         List<Object[]> serialCounts = productSerialRepository.countActiveSerialsByProductIdsAndStatus(
-                distinctIds, ProductSerialStatus.IN_STOCK
+                distinctLeafIds, ProductSerialStatus.IN_STOCK
         );
         if (serialCounts != null) {
             for (Object[] row : serialCounts) {
@@ -51,19 +132,30 @@ public class ProductStockService {
         }
 
         Map<Long, Long> reservedMap = new HashMap<>();
-        List<Object[]> reservedCounts = orderItemRepository.sumUnassignedOrderedQuantitiesByProductIds(distinctIds);
+        List<Object[]> reservedCounts = orderItemRepository.sumUnassignedOrderedQuantitiesByProductIds(distinctLeafIds);
         if (reservedCounts != null) {
             for (Object[] row : reservedCounts) {
                 if (row != null && row.length >= 2 && row[0] != null && row[1] != null) {
                     long pid = ((Number) row[0]).longValue();
                     long qty = ((Number) row[1]).longValue();
-                    reservedMap.put(pid, qty);
+                    reservedMap.merge(pid, qty, Long::sum);
+                }
+            }
+        }
+
+        List<Object[]> pcReservedCounts = orderItemRepository.sumUnassignedPcComponentQuantitiesByComponentIds(distinctLeafIds);
+        if (pcReservedCounts != null) {
+            for (Object[] row : pcReservedCounts) {
+                if (row != null && row.length >= 2 && row[0] != null && row[1] != null) {
+                    long pid = ((Number) row[0]).longValue();
+                    long qty = ((Number) row[1]).longValue();
+                    reservedMap.merge(pid, qty, Long::sum);
                 }
             }
         }
 
         Map<Long, Integer> result = new HashMap<>();
-        for (Long pid : distinctIds) {
+        for (Long pid : distinctLeafIds) {
             long inStock = inStockMap.getOrDefault(pid, 0L);
             long reserved = reservedMap.getOrDefault(pid, 0L);
             int available = (int) Math.max(0L, inStock - reserved);
@@ -111,7 +203,29 @@ public class ProductStockService {
         if (productIds == null || productIds.isEmpty()) {
             return;
         }
-        List<Long> sortedIds = productIds.stream().distinct().sorted().toList();
+        Set<Long> expandedIds = new LinkedHashSet<>(productIds);
+        if (buildingPcRepository != null) {
+            // Nếu có linh kiện thay đổi tồn kho -> đồng bộ thêm trạng thái các bộ PC chứa linh kiện đó
+            List<BuildingPc> parentPcLinks = buildingPcRepository.findByProductIdIn(productIds);
+            if (parentPcLinks != null) {
+                for (BuildingPc link : parentPcLinks) {
+                    if (link != null && link.getPcId() != null) {
+                        expandedIds.add(link.getPcId());
+                    }
+                }
+            }
+            // Nếu có bộ PC thay đổi (đặt đơn/hủy đơn) -> đồng bộ thêm các linh kiện cấu thành
+            List<BuildingPc> childCompLinks = buildingPcRepository.findByPcIdIn(productIds);
+            if (childCompLinks != null) {
+                for (BuildingPc link : childCompLinks) {
+                    if (link != null && link.getProductId() != null) {
+                        expandedIds.add(link.getProductId());
+                    }
+                }
+            }
+        }
+
+        List<Long> sortedIds = expandedIds.stream().distinct().sorted().toList();
         List<Product> products = productRepository.findAllByIdForUpdate(sortedIds);
         if (products.isEmpty()) {
             return;

@@ -3,8 +3,11 @@ package com.datn.pc_store.modules.product.service;
 import com.datn.pc_store.modules.goodsreceipt.enums.ProductSerialStatus;
 import com.datn.pc_store.modules.goodsreceipt.repository.ProductSerialRepository;
 import com.datn.pc_store.modules.order.repository.OrderItemRepository;
+import com.datn.pc_store.modules.product.entity.BuildingPc;
 import com.datn.pc_store.modules.product.entity.Product;
 import com.datn.pc_store.modules.product.enums.ProductStatus;
+import com.datn.pc_store.modules.product.enums.ProductType;
+import com.datn.pc_store.modules.product.repository.BuildingPcRepository;
 import com.datn.pc_store.modules.product.repository.ProductRepository;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -17,6 +20,7 @@ import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.Mockito.*;
 
@@ -26,6 +30,7 @@ class ProductStockServiceTest {
     @Mock private ProductSerialRepository productSerialRepository;
     @Mock private OrderItemRepository orderItemRepository;
     @Mock private ProductRepository productRepository;
+    @Mock private BuildingPcRepository buildingPcRepository;
 
     @InjectMocks
     private ProductStockService productStockService;
@@ -74,5 +79,36 @@ class ProductStockServiceTest {
         assertEquals(ProductStatus.ACTIVE, outOfStockRestocked.getStatus());
         assertEquals(ProductStatus.INACTIVE, inactiveProduct.getStatus());
         verify(productRepository).saveAllAndFlush(anyList());
+    }
+
+    @Test
+    @DisplayName("availableStock của PC có cấu hình linh kiện = min(floor(componentAvailable / requiredQty))")
+    void getAvailableStockMap_computesCompositePcStockFromComponents() {
+        Product pc = Product.builder().id(2964L).productType(ProductType.PC).status(ProductStatus.ACTIVE).isDeleted(false).build();
+        Product cpu = Product.builder().id(326L).status(ProductStatus.ACTIVE).isDeleted(false).build();
+        Product main = Product.builder().id(612L).status(ProductStatus.ACTIVE).isDeleted(false).build();
+
+        when(buildingPcRepository.findByPcIdIn(List.of(2964L)))
+                .thenReturn(List.of(
+                        BuildingPc.builder().pcId(2964L).productId(326L).quantity(1).build(),
+                        BuildingPc.builder().pcId(2964L).productId(612L).quantity(1).build()
+                ));
+        when(productRepository.findAllById(anyCollection()))
+                .thenReturn(List.of(cpu, main));
+        when(productSerialRepository.countActiveSerialsByProductIdsAndStatus(List.of(326L, 612L), ProductSerialStatus.IN_STOCK))
+                .thenReturn(List.<Object[]>of(
+                        new Object[]{326L, 5L},
+                        new Object[]{612L, 3L}
+                ));
+        when(orderItemRepository.sumUnassignedOrderedQuantitiesByProductIds(List.of(326L, 612L)))
+                .thenReturn(List.of());
+        when(orderItemRepository.sumUnassignedPcComponentQuantitiesByComponentIds(List.of(326L, 612L)))
+                .thenReturn(List.<Object[]>of(
+                        new Object[]{612L, 1L}
+                ));
+
+        Map<Long, Integer> stockMap = productStockService.getAvailableStockMap(List.of(pc));
+
+        assertEquals(2, stockMap.get(2964L));
     }
 }

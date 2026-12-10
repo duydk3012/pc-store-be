@@ -19,7 +19,8 @@ public interface WarrantyRepository extends JpaRepository<Warranty, Long> {
         select distinct s.id as orderItemSerialId, wp.id as policyId, wp.duration_days as durationDays
         from order_items oi
         join order_item_serial s on s.order_item_id = oi.id
-        join products p on p.id = oi.product_id
+        join product_serials ps on ps.id = s.product_serial_id
+        join products p on p.id = ps.product_id
         join warranty_policy wp on wp.is_deleted = 0 and wp.status = 1 and (
             wp.target_type is null
             or (wp.target_type = 0 and exists (

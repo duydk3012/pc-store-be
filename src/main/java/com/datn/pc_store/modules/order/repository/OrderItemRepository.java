@@ -29,5 +29,23 @@ public interface OrderItemRepository extends JpaRepository<OrderItem, Long> {
         GROUP BY oi.product_id
     """, nativeQuery = true)
     List<Object[]> sumUnassignedOrderedQuantitiesByProductIds(@Param("productIds") Collection<Long> productIds);
+
+    @Query(value = """
+        SELECT bp.product_id,
+               COALESCE(SUM(GREATEST(0, (oi.quantity * bp.quantity) - COALESCE(assigned_comp.cnt, 0))), 0) AS unassignedQty
+        FROM order_items oi
+        JOIN orders o ON o.id = oi.order_id
+        JOIN building_pc bp ON bp.pc_id = oi.product_id
+        LEFT JOIN (
+            SELECT ois.order_item_id, ps.product_id, COUNT(ois.id) AS cnt
+            FROM order_item_serial ois
+            JOIN product_serials ps ON ps.id = ois.product_serial_id
+            GROUP BY ois.order_item_id, ps.product_id
+        ) assigned_comp ON assigned_comp.order_item_id = oi.id AND assigned_comp.product_id = bp.product_id
+        WHERE bp.product_id IN (:productIds)
+          AND o.status IN (0, 1)
+        GROUP BY bp.product_id
+    """, nativeQuery = true)
+    List<Object[]> sumUnassignedPcComponentQuantitiesByComponentIds(@Param("productIds") Collection<Long> productIds);
 }
 

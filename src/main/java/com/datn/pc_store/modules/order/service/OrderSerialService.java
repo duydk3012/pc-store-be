@@ -6,8 +6,10 @@ import com.datn.pc_store.modules.goodsreceipt.enums.ProductSerialStatus;
 import com.datn.pc_store.modules.goodsreceipt.repository.ProductSerialRepository;
 import com.datn.pc_store.modules.order.dto.OrderItemRequest;
 import com.datn.pc_store.modules.order.entity.Order;
+import com.datn.pc_store.modules.order.entity.OrderItem;
 import com.datn.pc_store.modules.order.entity.OrderItemSerial;
 import com.datn.pc_store.modules.order.repository.OrderItemSerialRepository;
+import com.datn.pc_store.modules.product.repository.BuildingPcRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
@@ -22,6 +24,7 @@ public class OrderSerialService {
     private final ProductSerialRepository inventory;
     private final OrderItemSerialRepository assignments;
     private final com.datn.pc_store.modules.order.repository.OrderItemRepository orderItems;
+    private final BuildingPcRepository buildingPcRepository;
 
     public void reserve(Order order, List<OrderItemRequest> items) {
         if (items == null || items.isEmpty()) {
@@ -79,7 +82,8 @@ public class OrderSerialService {
     public void verifyAllAssigned(Long orderId) {
         var links = assignments.findAllByOrderId(orderId);
         for (var item : orderItems.findAllByOrderId(orderId)) {
-            if (links.stream().filter(link -> link.getOrderItemId().equals(item.getId())).count() != item.getQuantity()) {
+            int expected = expectedSerialCount(item);
+            if (links.stream().filter(link -> link.getOrderItemId().equals(item.getId())).count() != expected) {
                 throw new BadRequestException("Dòng hàng " + item.getId() + " chưa có đủ serial để giao hàng hoặc hoàn tất đơn.");
             }
         }
@@ -94,13 +98,30 @@ public class OrderSerialService {
     public void markSold(Long orderId) {
         var links = assignments.findAllByOrderId(orderId);
         for (var item : orderItems.findAllByOrderId(orderId)) {
-            if (links.stream().filter(link -> link.getOrderItemId().equals(item.getId())).count() != item.getQuantity()) {
+            int expected = expectedSerialCount(item);
+            if (links.stream().filter(link -> link.getOrderItemId().equals(item.getId())).count() != expected) {
                 throw new BadRequestException("Dòng hàng " + item.getId() + " chưa có đủ serial để hoàn tất và kích hoạt bảo hành.");
             }
         }
         for (var link : links) {
             link.getProductSerial().setStatus(ProductSerialStatus.SOLD);
         }
+    }
+
+    private int expectedSerialCount(OrderItem item) {
+        int qty = item.getQuantity() > 0 ? item.getQuantity() : 1;
+        if (buildingPcRepository != null && item.getProductId() != null) {
+            var components = buildingPcRepository.findByPcId(item.getProductId());
+            if (components != null && !components.isEmpty()) {
+                int totalPerPc = 0;
+                for (var comp : components) {
+                    int compQty = comp.getQuantity() != null && comp.getQuantity() > 0 ? comp.getQuantity() : 1;
+                    totalPerPc = Math.addExact(totalPerPc, compQty);
+                }
+                return Math.multiplyExact(totalPerPc, qty);
+            }
+        }
+        return qty;
     }
 
     public void release(Long orderId) {

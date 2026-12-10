@@ -233,11 +233,17 @@ public class OrderService {
                         + product.getId() + ") hiện đã hết hàng.");
             }
             int qty = itemReq.getQuantity() != null && itemReq.getQuantity() > 0 ? itemReq.getQuantity() : 1;
-            if (product.getProductType() == ProductType.PC && buildingPcRepository != null) {
-                var components = buildingPcRepository.findByPcId(product.getId());
+            var components = (product.getProductType() == ProductType.PC && buildingPcRepository != null)
+                    ? buildingPcRepository.findByPcId(product.getId())
+                    : List.<com.datn.pc_store.modules.product.entity.BuildingPc>of();
+            if (components != null && !components.isEmpty()) {
                 for (var comp : components) {
-                    int compNeed = Math.multiplyExact(comp.getQuantity(), qty);
+                    int compUnitQty = comp.getQuantity() != null && comp.getQuantity() > 0 ? comp.getQuantity() : 1;
+                    int compNeed = Math.multiplyExact(compUnitQty, qty);
                     requiredQtyByProduct.merge(comp.getProductId(), compNeed, Math::addExact);
+                    if (itemReq.getSerialNumbers() == null || itemReq.getSerialNumbers().isEmpty()) {
+                        requestedWithoutSerialMap.merge(comp.getProductId(), compNeed, Math::addExact);
+                    }
                 }
             } else {
                 requiredQtyByProduct.merge(product.getId(), qty, Math::addExact);
@@ -248,6 +254,18 @@ public class OrderService {
             orderedProductIds.add(product.getId());
         }
 
+        // Đảm bảo nạp đầy đủ entity cho các linh kiện cấu thành PC chưa có trong productMap
+        Set<Long> missingComponentIds = requiredQtyByProduct.keySet().stream()
+                .filter(id -> !productMap.containsKey(id))
+                .collect(Collectors.toSet());
+        if (!missingComponentIds.isEmpty()) {
+            for (Product compProd : productRepository.findAllById(missingComponentIds)) {
+                if (compProd != null && compProd.getId() != null) {
+                    productMap.put(compProd.getId(), compProd);
+                }
+            }
+        }
+
         if (productStockService != null && !requestedWithoutSerialMap.isEmpty()) {
             List<Product> productsWithoutSerial = requestedWithoutSerialMap.keySet().stream()
                     .map(productMap::get)
@@ -256,12 +274,13 @@ public class OrderService {
             Map<Long, Integer> availableMap = productStockService.getAvailableStockMap(productsWithoutSerial);
             for (Map.Entry<Long, Integer> entry : requestedWithoutSerialMap.entrySet()) {
                 Product p = productMap.get(entry.getKey());
+                String prodName = p != null ? p.getName() : ("ID " + entry.getKey());
                 int available = availableMap.getOrDefault(entry.getKey(), 0);
                 if (available <= 0) {
-                    throw new ConflictException("Sản phẩm '" + p.getName() + "' hiện đã hết hàng.");
+                    throw new ConflictException("Sản phẩm '" + prodName + "' hiện đã hết hàng.");
                 }
                 if (entry.getValue() > available) {
-                    throw new ConflictException("Sản phẩm '" + p.getName() + "' chỉ còn "
+                    throw new ConflictException("Sản phẩm '" + prodName + "' chỉ còn "
                             + available + " sản phẩm khả dụng.");
                 }
             }
@@ -545,6 +564,12 @@ public class OrderService {
         Map<Long, OrderItem> itemMap = order.getItems().stream()
                 .collect(Collectors.toMap(OrderItem::getId, item -> item));
 
+        Map<Long, Map<Long, Integer>> requiredSerialsByOrderItem = new HashMap<>();
+        for (OrderItem oi : order.getItems()) {
+            Map<Long, Integer> reqByProd = resolveExpectedSerialCountsByProduct(oi);
+            requiredSerialsByOrderItem.put(oi.getId(), reqByProd);
+        }
+
         Map<Long, List<String>> normalizedItemSerials = new LinkedHashMap<>();
         Set<String> allRequestedSerials = new LinkedHashSet<>();
 
@@ -555,11 +580,13 @@ public class OrderService {
                 throw new BadRequestException("Mặt hàng id=" + orderItemId + " không thuộc đơn hàng " + order.getCode());
             }
 
+            Map<Long, Integer> expectedByProd = requiredSerialsByOrderItem.getOrDefault(orderItemId, Map.of());
+            int expectedTotal = expectedByProd.values().stream().mapToInt(Integer::intValue).sum();
             List<String> rawSerials = entry.getValue();
             int receivedSize = rawSerials == null ? 0 : rawSerials.size();
-            if (receivedSize != item.getQuantity()) {
+            if (receivedSize != expectedTotal) {
                 throw new BadRequestException("Mặt hàng ID " + orderItemId + " yêu cầu đúng "
-                        + item.getQuantity() + " mã serial nhưng nhận được " + receivedSize + " mã.");
+                        + expectedTotal + " mã serial nhưng nhận được " + receivedSize + " mã.");
             }
 
             List<String> trimmedList = new ArrayList<>(receivedSize);
@@ -580,6 +607,7 @@ public class OrderService {
         for (Long orderItemId : normalizedItemSerials.keySet()) {
             OrderItem item = itemMap.get(orderItemId);
             affectedProductIds.add(item.getProductId());
+            affectedProductIds.addAll(requiredSerialsByOrderItem.getOrDefault(orderItemId, Map.of()).keySet());
 
             List<OrderItemSerial> existingOis = orderItemSerialRepository.findAllByOrderItemId(orderItemId);
             if (!existingOis.isEmpty()) {
@@ -616,21 +644,24 @@ public class OrderService {
         for (Map.Entry<Long, List<String>> entry : normalizedItemSerials.entrySet()) {
             Long orderItemId = entry.getKey();
             OrderItem item = itemMap.get(orderItemId);
+            Map<Long, Integer> expectedByProd = requiredSerialsByOrderItem.getOrDefault(orderItemId, Map.of());
+            Map<Long, Integer> scannedByProd = new HashMap<>();
 
             for (String serialNumber : entry.getValue()) {
                 ProductSerial ps = serialByNumber.get(serialNumber);
                 if (ps == null || ps.isTerminated()) {
                     throw new BadRequestException("Mã serial không tồn tại hoặc đã kết thúc: " + serialNumber);
                 }
-                if (!ps.getProductId().equals(item.getProductId())) {
+                if (!expectedByProd.containsKey(ps.getProductId())) {
                     throw new BadRequestException("Serial '" + ps.getSerialNumber()
-                            + "' không thuộc sản phẩm ID: " + item.getProductId());
+                            + "' không thuộc sản phẩm hoặc linh kiện cấu thành của mặt hàng ID: " + item.getProductId());
                 }
                 if (ps.getStatus() != ProductSerialStatus.IN_STOCK) {
                     throw new BadRequestException("Serial '" + ps.getSerialNumber()
                             + "' không còn trong kho (trạng thái hiện tại: " + ps.getStatus() + ")");
                 }
 
+                scannedByProd.merge(ps.getProductId(), 1, Integer::sum);
                 ps.setStatus(ProductSerialStatus.PACKING);
                 serialsToSave.add(ps);
                 orderItemSerialRepository.save(OrderItemSerial.builder()
@@ -638,6 +669,15 @@ public class OrderService {
                         .productSerialId(ps.getId())
                         .productSerial(ps)
                         .build());
+            }
+
+            for (Map.Entry<Long, Integer> reqEntry : expectedByProd.entrySet()) {
+                int scanned = scannedByProd.getOrDefault(reqEntry.getKey(), 0);
+                if (scanned != reqEntry.getValue()) {
+                    throw new BadRequestException("Mặt hàng ID " + orderItemId + " cần đúng "
+                            + reqEntry.getValue() + " serial cho sản phẩm ID " + reqEntry.getKey()
+                            + " nhưng nhận được " + scanned + " serial.");
+                }
             }
         }
         productSerialRepository.saveAll(serialsToSave);
@@ -648,7 +688,11 @@ public class OrderService {
         Map<Long, Long> assignedCounts = allOrderLinks.stream()
                 .collect(Collectors.groupingBy(OrderItemSerial::getOrderItemId, Collectors.counting()));
         boolean allItemsFullyAssigned = !order.getItems().isEmpty() && order.getItems().stream()
-                .allMatch(it -> assignedCounts.getOrDefault(it.getId(), 0L) == it.getQuantity());
+                .allMatch(it -> {
+                    int expectedTotal = requiredSerialsByOrderItem.getOrDefault(it.getId(), Map.of())
+                            .values().stream().mapToInt(Integer::intValue).sum();
+                    return assignedCounts.getOrDefault(it.getId(), 0L) == expectedTotal;
+                });
 
         if (allItemsFullyAssigned
                 && (order.getStatus() == OrderStatus.CONFIRMED || order.getStatus() == OrderStatus.PENDING)) {
@@ -762,6 +806,23 @@ public class OrderService {
             saved = orderRepository.save(order);
         }
         return saved != null ? saved : order;
+    }
+
+    private Map<Long, Integer> resolveExpectedSerialCountsByProduct(OrderItem item) {
+        Map<Long, Integer> result = new LinkedHashMap<>();
+        int qty = item.getQuantity() > 0 ? item.getQuantity() : 1;
+        if (buildingPcRepository != null && item.getProductId() != null) {
+            var components = buildingPcRepository.findByPcId(item.getProductId());
+            if (components != null && !components.isEmpty()) {
+                for (var comp : components) {
+                    int compQty = comp.getQuantity() != null && comp.getQuantity() > 0 ? comp.getQuantity() : 1;
+                    result.merge(comp.getProductId(), Math.multiplyExact(compQty, qty), Math::addExact);
+                }
+                return result;
+            }
+        }
+        result.put(item.getProductId(), qty);
+        return result;
     }
 
     private List<Long> extractProductIds(Order order) {
