@@ -21,7 +21,7 @@ import java.util.List;
 @RequestMapping("/api/analytics/inventory")
 @RequiredArgsConstructor
 @Tag(name = "Analytics - Inventory", description = "Báo cáo Quản lý & Phân tích Tồn kho")
-@PreAuthorize("hasAnyRole('ADMIN', 'MANAGER', 'STAFF_WAREHOUSE')")
+@PreAuthorize("hasAnyRole('ADMIN', 'MANAGER')")
 public class InventoryAnalyticsController {
 
     private final InventoryAnalyticsService inventoryService;

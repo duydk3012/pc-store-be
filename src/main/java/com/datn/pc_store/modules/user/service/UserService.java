@@ -50,7 +50,13 @@ public class UserService {
     @Transactional(readOnly = true)
     public PageResponse<UserResponse> getAllUsers(String keyword, RoleType role, UserStatus status, Pageable pageable) {
         PaginationUtils.validateSort(pageable, SORTABLE_FIELDS);
-        return PageResponse.of(userRepository.searchUsers(keyword, role, status, pageable).map(userMapper::toResponse));
+        RoleType effectiveRole = role;
+        if (SecurityUtils.getCurrentAuthentication().isPresent()
+                && !SecurityUtils.hasRole("ADMIN")
+                && SecurityUtils.hasRole("STAFF_SALES")) {
+            effectiveRole = RoleType.CUSTOMER;
+        }
+        return PageResponse.of(userRepository.searchUsers(keyword, effectiveRole, status, pageable).map(userMapper::toResponse));
     }
 
     @Transactional(readOnly = true)
@@ -97,7 +103,14 @@ public class UserService {
 
     @Transactional(readOnly = true)
     public UserResponse getUserById(Long id) {
-        return userMapper.toResponse(findUser(id));
+        User user = findUser(id);
+        if (SecurityUtils.getCurrentAuthentication().isPresent()
+                && !SecurityUtils.hasRole("ADMIN")
+                && SecurityUtils.hasRole("STAFF_SALES")
+                && user.getRole() != RoleType.CUSTOMER) {
+            throw new AccessDeniedException("Nhân viên bán hàng chỉ được phép xem thông tin tài khoản Khách hàng (CUSTOMER).");
+        }
+        return userMapper.toResponse(user);
     }
 
     @Transactional

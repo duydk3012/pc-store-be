@@ -101,7 +101,7 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/admin/warranty-requests/*/exchange")
                         .hasAnyRole("ADMIN", "MANAGER", "STAFF_TECH", "STAFF_SALES")
                         .requestMatchers(HttpMethod.POST, "/api/admin/warranty-requests/*/parts")
-                        .hasAnyRole("ADMIN", "MANAGER", "STAFF_TECH")
+                        .hasAnyRole("ADMIN", "MANAGER", "STAFF_TECH", "STAFF_WAREHOUSE")
                         .requestMatchers(HttpMethod.PUT, "/api/admin/warranty-requests/*/parts/*/assign-serials")
                         .hasAnyRole("ADMIN", "MANAGER", "STAFF_WAREHOUSE", "STAFF_TECH")
                         .requestMatchers(HttpMethod.DELETE, "/api/admin/warranty-requests/*/parts/*/serials/*")
@@ -113,9 +113,9 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.PATCH, "/api/admin/warranty-parts/*/status")
                         .hasAnyRole("ADMIN", "MANAGER", "STAFF_WAREHOUSE", "STAFF_TECH")
 
-                        // System logs and audit trail for Admin and Manager
+                        // System logs and audit trail for Admin only (STT 10)
                         .requestMatchers("/api/admin/system-logs", "/api/admin/system-logs/**")
-                        .hasAnyRole("ADMIN", "MANAGER")
+                        .hasRole("ADMIN")
 
                         // User directory & customer creation for Sales/Manager/Tech (UserService restricts STAFF_SALES to CUSTOMER accounts; updates/deletes stay ADMIN-only).
                         .requestMatchers(HttpMethod.GET, "/api/admin/users", "/api/admin/users/**")
@@ -140,18 +140,19 @@ public class SecurityConfig {
                         .requestMatchers("/api/purchase-orders", "/api/purchase-orders/**")
                         .hasAnyRole("ADMIN", "MANAGER")
 
-                        // Warehouse documents.
-                        .requestMatchers("/api/goods-receipts", "/api/goods-receipts/**",
-                                "/api/purchase-returns", "/api/purchase-returns/**")
+                        // Warehouse documents: goods receipts (Manager & Warehouse), supplier returns (Manager only - STT 19).
+                        .requestMatchers("/api/goods-receipts", "/api/goods-receipts/**")
                         .hasAnyRole("ADMIN", "MANAGER", "STAFF_WAREHOUSE")
+                        .requestMatchers("/api/purchase-returns", "/api/purchase-returns/**")
+                        .hasAnyRole("ADMIN", "MANAGER")
 
-                        // Deliveries: Sales can view customer order deliveries and sync delivery status; warehouse creates & edits carrier metadata.
+                        // Deliveries: Sales & Warehouse can view and sync status; only Manager (and Admin for testing) creates/edits handover (STT 23.3-23.4).
                         .requestMatchers(HttpMethod.GET, "/api/deliveries", "/api/deliveries/**")
                         .hasAnyRole("ADMIN", "MANAGER", "STAFF_WAREHOUSE", "STAFF_SALES")
                         .requestMatchers(HttpMethod.PATCH, "/api/deliveries/*/status")
                         .hasAnyRole("ADMIN", "MANAGER", "STAFF_WAREHOUSE", "STAFF_SALES")
                         .requestMatchers("/api/deliveries", "/api/deliveries/**")
-                        .hasAnyRole("ADMIN", "MANAGER", "STAFF_WAREHOUSE")
+                        .hasAnyRole("ADMIN", "MANAGER")
                         .requestMatchers("/api/product-serials", "/api/product-serials/**")
                         .hasAnyRole("ADMIN", "MANAGER", "STAFF_WAREHOUSE", "STAFF_TECH", "STAFF_SALES")
 
@@ -173,18 +174,18 @@ public class SecurityConfig {
                         // Order completion, creation, updates, and reads require authentication.
                         .requestMatchers("/api/cart", "/api/cart/**").authenticated()
                         .requestMatchers(HttpMethod.POST, "/api/orders/*/assign-serials")
-                        .hasAnyRole("ADMIN", "MANAGER", "STAFF_WAREHOUSE", "STAFF_SALES")
+                        .hasAnyRole("ADMIN", "STAFF_WAREHOUSE")
                         .requestMatchers(HttpMethod.POST, "/api/orders/*/handover")
-                        .hasAnyRole("ADMIN", "MANAGER", "STAFF_WAREHOUSE")
+                        .hasAnyRole("ADMIN", "MANAGER")
                         .requestMatchers(HttpMethod.POST, "/api/orders/*/complete")
                         .authenticated()
                         .requestMatchers(HttpMethod.DELETE, "/api/orders", "/api/orders/**")
                         .hasAnyRole("ADMIN", "MANAGER")
                         .requestMatchers("/api/orders", "/api/orders/**").authenticated()
 
-                        // Payments: COD confirmation by staff/admin; payment creation & order history require login
+                        // Payments: COD confirmation by Manager/Sales (and Admin for testing) - STT 25.1
                         .requestMatchers(HttpMethod.POST, "/api/payments/*/cod/confirm")
-                        .hasAnyRole("ADMIN", "MANAGER", "STAFF_SALES", "STAFF_WAREHOUSE")
+                        .hasAnyRole("ADMIN", "MANAGER", "STAFF_SALES")
                         .requestMatchers("/api/payments", "/api/payments/**").authenticated()
 
                         // Remaining auth operations and comment writes require a logged-in user.

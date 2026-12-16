@@ -5,6 +5,8 @@ import com.datn.pc_store.modules.auth.dto.CurrentUserResponse;
 import com.datn.pc_store.modules.auth.dto.LoginRequest;
 import com.datn.pc_store.modules.auth.dto.RefreshTokenRequest;
 import com.datn.pc_store.modules.auth.dto.RegisterRequest;
+import com.datn.pc_store.modules.auth.dto.UpdateProfileRequest;
+import com.datn.pc_store.modules.user.dto.UserResponse;
 import com.datn.pc_store.modules.auth.security.CustomUserDetails;
 import com.datn.pc_store.modules.auth.service.AuthService;
 import io.swagger.v3.oas.annotations.Operation;
@@ -114,5 +116,20 @@ public class AuthController {
                         .map(Object::toString).toList(),
                 principal.isEmailVerified()
         );
+    }
+
+    @PutMapping("/me")
+    @Operation(summary = "Cập nhật thông tin tài khoản hiện tại", description = "Cho phép người dùng đang đăng nhập cập nhật họ tên, số điện thoại và địa chỉ của chính mình.")
+    @ApiResponses({
+            @ApiResponse(responseCode = "200", description = "Cập nhật thông tin cá nhân thành công",
+                    content = @Content(mediaType = "application/json", schema = @Schema(implementation = UserResponse.class))),
+            @ApiResponse(responseCode = "400", description = "Dữ liệu cập nhật không hợp lệ", content = @Content),
+            @ApiResponse(responseCode = "401", description = "Chưa xác thực hoặc access token không hợp lệ", content = @Content)
+    })
+    public ResponseEntity<UserResponse> updateMe(
+            @Parameter(hidden = true) @AuthenticationPrincipal CustomUserDetails principal,
+            @Valid @RequestBody UpdateProfileRequest req
+    ) {
+        return ResponseEntity.ok(authService.updateProfile(principal.getId(), req));
     }
 }

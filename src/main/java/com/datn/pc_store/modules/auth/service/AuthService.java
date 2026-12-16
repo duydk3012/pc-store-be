@@ -3,6 +3,8 @@ package com.datn.pc_store.modules.auth.service;
 import com.datn.pc_store.modules.auth.dto.AuthResponse;
 import com.datn.pc_store.modules.auth.dto.LoginRequest;
 import com.datn.pc_store.modules.auth.dto.RegisterRequest;
+import com.datn.pc_store.modules.auth.dto.UpdateProfileRequest;
+import com.datn.pc_store.modules.user.dto.UserResponse;
 import com.datn.pc_store.modules.auth.entity.RefreshToken;
 import com.datn.pc_store.modules.systemlog.dto.SystemLogCreateCommand;
 import com.datn.pc_store.modules.systemlog.enums.SystemLogAction;
@@ -197,6 +199,62 @@ public class AuthService {
                     .description("Thu hồi toàn bộ phiên đăng nhập của tài khoản " + user.getUsername())
                     .build());
         }
+    }
+
+    /** Cập nhật thông tin cá nhân của tài khoản đang đăng nhập (STT 6). */
+    @Transactional
+    public UserResponse updateProfile(Long userId, UpdateProfileRequest req) {
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> unauthorized("Người dùng không tồn tại!"));
+
+        if (req.fullName() != null) {
+            String trimmedName = req.fullName().trim();
+            if (!trimmedName.isEmpty()) {
+                user.setFullName(trimmedName);
+            }
+        }
+        if (req.phoneNumber() != null) {
+            String trimmedPhone = req.phoneNumber().trim();
+            user.setPhoneNumber(trimmedPhone.isEmpty() ? null : trimmedPhone);
+        }
+        if (req.address() != null) {
+            String trimmedAddress = req.address().trim();
+            user.setAddress(trimmedAddress.isEmpty() ? null : trimmedAddress);
+        }
+
+        User saved = userRepository.save(user);
+
+        if (systemLogPublisher != null) {
+            systemLogPublisher.publish(SystemLogCreateCommand.builder()
+                    .userId(saved.getId())
+                    .username(saved.getUsername())
+                    .userRole(saved.getRole())
+                    .module(SystemLogModule.AUTH)
+                    .action(SystemLogAction.UPDATE)
+                    .status(SystemLogStatus.SUCCESS)
+                    .resourceType("USER")
+                    .resourceId(saved.getId())
+                    .resourceCode(saved.getUsername())
+                    .description("Cập nhật thông tin tài khoản cá nhân: " + saved.getUsername())
+                    .build());
+        }
+
+        return UserResponse.builder()
+                .id(saved.getId())
+                .username(saved.getUsername())
+                .fullName(saved.getFullName())
+                .email(saved.getEmail())
+                .emailVerified(saved.isEmailVerified())
+                .phoneNumber(saved.getPhoneNumber())
+                .address(saved.getAddress())
+                .citizenIdentificationCard(saved.getCitizenIdentificationCard())
+                .role(saved.getRole())
+                .status(saved.getStatus())
+                .createdDate(saved.getCreatedDate())
+                .createdBy(saved.getCreatedBy())
+                .lastModifiedDate(saved.getLastModifiedDate())
+                .lastModifiedBy(saved.getLastModifiedBy())
+                .build();
     }
 
     private AuthResponse issueTokens(User user) {
