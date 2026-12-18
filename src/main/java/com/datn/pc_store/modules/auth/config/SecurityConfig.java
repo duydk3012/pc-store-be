@@ -146,13 +146,13 @@ public class SecurityConfig {
                         .requestMatchers("/api/purchase-returns", "/api/purchase-returns/**")
                         .hasAnyRole("ADMIN", "MANAGER")
 
-                        // Deliveries: Sales & Warehouse can view and sync status; only Manager (and Admin for testing) creates/edits handover (STT 23.3-23.4).
+                        // Deliveries: Sales can view/sync status; Warehouse, Manager, and Admin can also create/edit handover.
                         .requestMatchers(HttpMethod.GET, "/api/deliveries", "/api/deliveries/**")
                         .hasAnyRole("ADMIN", "MANAGER", "STAFF_WAREHOUSE", "STAFF_SALES")
                         .requestMatchers(HttpMethod.PATCH, "/api/deliveries/*/status")
                         .hasAnyRole("ADMIN", "MANAGER", "STAFF_WAREHOUSE", "STAFF_SALES")
                         .requestMatchers("/api/deliveries", "/api/deliveries/**")
-                        .hasAnyRole("ADMIN", "MANAGER")
+                        .hasAnyRole("ADMIN", "MANAGER", "STAFF_WAREHOUSE")
                         .requestMatchers("/api/product-serials", "/api/product-serials/**")
                         .hasAnyRole("ADMIN", "MANAGER", "STAFF_WAREHOUSE", "STAFF_TECH", "STAFF_SALES")
 
@@ -176,7 +176,7 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/orders/*/assign-serials")
                         .hasAnyRole("ADMIN", "STAFF_WAREHOUSE")
                         .requestMatchers(HttpMethod.POST, "/api/orders/*/handover")
-                        .hasAnyRole("ADMIN", "MANAGER")
+                        .hasAnyRole("ADMIN", "MANAGER", "STAFF_WAREHOUSE")
                         .requestMatchers(HttpMethod.POST, "/api/orders/*/complete")
                         .authenticated()
                         .requestMatchers(HttpMethod.DELETE, "/api/orders", "/api/orders/**")
