@@ -50,6 +50,12 @@ public class CommentService {
         return PageResponse.of(result.map(CommentResponse::of));
     }
 
+    public PageResponse<CommentResponse> listAllAdmin(Long productId, String keyword, int page, int size) {
+        var pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdDate", "id"));
+        String trimmed = keyword == null ? null : keyword.trim();
+        return PageResponse.of(comments.searchAdminRootComments(productId, trimmed, pageable).map(CommentResponse::of));
+    }
+
     public CommentResponse get(Long productId, Long id) {
         return CommentResponse.of(find(productId, id));
     }

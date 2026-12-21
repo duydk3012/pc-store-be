@@ -39,12 +39,14 @@ public class UserController {
             @RequestParam(required = false) String keyword,
             @Parameter(description = "Lọc theo vai trò tài khoản")
             @RequestParam(required = false) RoleType role,
+            @Parameter(description = "Lọc theo danh sách nhiều vai trò tài khoản")
+            @RequestParam(required = false) List<RoleType> roles,
             @Parameter(description = "Lọc theo trạng thái: ACTIVE, INACTIVE hoặc BANNED")
             @RequestParam(required = false) UserStatus status,
             @ParameterObject
             @PageableDefault(size = 10, sort = "createdDate", direction = Sort.Direction.DESC) Pageable pageable
     ) {
-        return ResponseEntity.ok(userService.getAllUsers(keyword, role, status, pageable));
+        return ResponseEntity.ok(userService.getAllUsers(keyword, role, roles, status, pageable));
     }
 
     @GetMapping("/count-by-role")

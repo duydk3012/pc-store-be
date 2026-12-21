@@ -166,9 +166,20 @@ public class TaxCalculationService {
                 ? ((Number) annualStats.get(0)[0]).longValue() : 0L;
         TaxTierBracket tier = TaxTierBracket.determineTier(annualRevenue);
 
-        long totalElements = taxRepository.countTaxInvoicesBetween(range[0], range[1]);
+        String keyword = (filter != null && filter.getKeyword() != null && !filter.getKeyword().isBlank())
+                ? filter.getKeyword().trim()
+                : null;
+
+        long totalElements;
         Pageable nativePageable = PageRequest.of(pageable.getPageNumber(), pageable.getPageSize());
-        List<Object[]> rows = taxRepository.queryTaxInvoicesPaged(range[0], range[1], nativePageable);
+        List<Object[]> rows;
+        if (keyword != null) {
+            totalElements = taxRepository.countTaxInvoicesBetweenByKeyword(range[0], range[1], keyword);
+            rows = taxRepository.queryTaxInvoicesPagedByKeyword(range[0], range[1], keyword, nativePageable);
+        } else {
+            totalElements = taxRepository.countTaxInvoicesBetween(range[0], range[1]);
+            rows = taxRepository.queryTaxInvoicesPaged(range[0], range[1], nativePageable);
+        }
 
         List<TaxInvoiceDetailDto> dtos = new ArrayList<>();
         for (Object[] r : rows) {

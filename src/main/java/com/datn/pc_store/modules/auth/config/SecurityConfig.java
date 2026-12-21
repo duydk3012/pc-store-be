@@ -123,6 +123,10 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, "/api/admin/users")
                         .hasAnyRole("ADMIN", "STAFF_SALES")
 
+                        // Admin reviews & comments moderation listing
+                        .requestMatchers(HttpMethod.GET, "/api/admin/reviews", "/api/admin/comments")
+                        .hasAnyRole("ADMIN", "MANAGER", "STAFF_SALES")
+
                         // Read-only master data lookups shared with staff roles (writes stay ADMIN-only).
                         .requestMatchers(HttpMethod.GET,
                                 "/api/admin/products", "/api/admin/products/**",
@@ -140,8 +144,12 @@ public class SecurityConfig {
                         .requestMatchers("/api/purchase-orders", "/api/purchase-orders/**")
                         .hasAnyRole("ADMIN", "MANAGER")
 
-                        // Warehouse documents: goods receipts (Manager & Warehouse), supplier returns (Manager only - STT 19).
+                        // Warehouse documents: goods receipts (Manager & Warehouse), supplier returns (Warehouse can read & handover; Manager/Admin can create/edit/delete/approve).
                         .requestMatchers("/api/goods-receipts", "/api/goods-receipts/**")
+                        .hasAnyRole("ADMIN", "MANAGER", "STAFF_WAREHOUSE")
+                        .requestMatchers(HttpMethod.GET, "/api/purchase-returns", "/api/purchase-returns/**")
+                        .hasAnyRole("ADMIN", "MANAGER", "STAFF_WAREHOUSE")
+                        .requestMatchers(HttpMethod.PATCH, "/api/purchase-returns/*/status")
                         .hasAnyRole("ADMIN", "MANAGER", "STAFF_WAREHOUSE")
                         .requestMatchers("/api/purchase-returns", "/api/purchase-returns/**")
                         .hasAnyRole("ADMIN", "MANAGER")

@@ -30,6 +30,18 @@ public class CustomUserDetails implements UserDetails {
         return user.getFullName();
     }
 
+    public String getEmail() {
+        return user.getEmail();
+    }
+
+    public String getPhoneNumber() {
+        return user.getPhoneNumber();
+    }
+
+    public String getAddress() {
+        return user.getAddress();
+    }
+
     public boolean isEmailVerified() {
         return user.isEmailVerified();
     }

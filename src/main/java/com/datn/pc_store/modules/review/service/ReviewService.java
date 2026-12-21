@@ -33,6 +33,13 @@ public class ReviewService {
         return PageResponse.of(reviews.findByProductId(productId, pageable).map(ReviewResponse::of));
     }
 
+    public PageResponse<ReviewResponse> listAllAdmin(Long productId, Integer rating, String keyword, int page, int size) {
+        var pageable = PageRequest.of(page, size, Sort.by(Sort.Direction.DESC, "createdDate", "id"));
+        Byte ratingByte = rating == null ? null : rating.byteValue();
+        String trimmed = keyword == null ? null : keyword.trim();
+        return PageResponse.of(reviews.searchAdminReviews(productId, ratingByte, trimmed, pageable).map(ReviewResponse::of));
+    }
+
     public ReviewResponse get(Long productId, Long id) {
         return ReviewResponse.of(findReview(productId, id));
     }

@@ -94,6 +94,73 @@ public interface AnalyticsTaxRepository extends JpaRepository<Invoice, Long> {
         LEFT JOIN users uo ON o.user_id = uo.id
         LEFT JOIN warranty_request wr ON i.warranty_request_id = wr.id
         LEFT JOIN users uwr ON wr.customer_id = uwr.id
+        WHERE i.status = 2
+          AND i.invoice_date >= :fromTime
+          AND i.invoice_date <= :toTime
+          AND (
+              LOWER(COALESCE(i.code, '')) LIKE LOWER(CONCAT('%', :keyword, '%'))
+              OR LOWER(COALESCE(o.code, '')) LIKE LOWER(CONCAT('%', :keyword, '%'))
+              OR LOWER(COALESCE(wr.request_code, '')) LIKE LOWER(CONCAT('%', :keyword, '%'))
+              OR LOWER(COALESCE(uo.full_name, '')) LIKE LOWER(CONCAT('%', :keyword, '%'))
+              OR LOWER(COALESCE(uwr.full_name, '')) LIKE LOWER(CONCAT('%', :keyword, '%'))
+              OR COALESCE(uo.phone_number, '') LIKE CONCAT('%', :keyword, '%')
+              OR COALESCE(uwr.phone_number, '') LIKE CONCAT('%', :keyword, '%')
+          )
+        ORDER BY i.invoice_date DESC
+        """, nativeQuery = true)
+    List<Object[]> queryTaxInvoicesPagedByKeyword(
+            @Param("fromTime") Instant fromTime,
+            @Param("toTime") Instant toTime,
+            @Param("keyword") String keyword,
+            Pageable pageable
+    );
+
+    @Query(value = """
+        SELECT COUNT(i.id)
+        FROM invoices i
+        LEFT JOIN orders o ON i.order_id = o.id
+        LEFT JOIN users uo ON o.user_id = uo.id
+        LEFT JOIN warranty_request wr ON i.warranty_request_id = wr.id
+        LEFT JOIN users uwr ON wr.customer_id = uwr.id
+        WHERE i.status = 2
+          AND i.invoice_date >= :fromTime
+          AND i.invoice_date <= :toTime
+          AND (
+              LOWER(COALESCE(i.code, '')) LIKE LOWER(CONCAT('%', :keyword, '%'))
+              OR LOWER(COALESCE(o.code, '')) LIKE LOWER(CONCAT('%', :keyword, '%'))
+              OR LOWER(COALESCE(wr.request_code, '')) LIKE LOWER(CONCAT('%', :keyword, '%'))
+              OR LOWER(COALESCE(uo.full_name, '')) LIKE LOWER(CONCAT('%', :keyword, '%'))
+              OR LOWER(COALESCE(uwr.full_name, '')) LIKE LOWER(CONCAT('%', :keyword, '%'))
+              OR COALESCE(uo.phone_number, '') LIKE CONCAT('%', :keyword, '%')
+              OR COALESCE(uwr.phone_number, '') LIKE CONCAT('%', :keyword, '%')
+          )
+        """, nativeQuery = true)
+    long countTaxInvoicesBetweenByKeyword(
+            @Param("fromTime") Instant fromTime,
+            @Param("toTime") Instant toTime,
+            @Param("keyword") String keyword
+    );
+
+    @Query(value = """
+        SELECT 
+            i.id AS invoiceId,
+            i.code AS invoiceCode,
+            i.invoice_date AS invoiceDate,
+            COALESCE(o.code, wr.request_code, 'N/A') AS orderCode,
+            COALESCE(uo.full_name, uwr.full_name, 'Khách vãng lai') AS customerName,
+            COALESCE(uo.phone_number, uwr.phone_number, 'N/A') AS customerPhone,
+            i.total_amount AS totalAmount,
+            i.discount_amount AS discountAmount,
+            i.amount AS amount,
+            i.status AS statusVal,
+            CASE WHEN i.warranty_request_id IS NOT NULL THEN 'WARRANTY' ELSE 'ORDER' END AS sourceType,
+            i.order_id AS orderId,
+            i.warranty_request_id AS warrantyRequestId
+        FROM invoices i
+        LEFT JOIN orders o ON i.order_id = o.id
+        LEFT JOIN users uo ON o.user_id = uo.id
+        LEFT JOIN warranty_request wr ON i.warranty_request_id = wr.id
+        LEFT JOIN users uwr ON wr.customer_id = uwr.id
         WHERE i.status = 2 
           AND i.invoice_date >= :fromTime 
           AND i.invoice_date <= :toTime

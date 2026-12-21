@@ -99,16 +99,11 @@ public class PurchaseReturnService {
 
         if (isAdmin) {
             filterMode = 0;
-        } else if (isManager) {
+        } else if (isManager || isWarehouse) {
             if (currentUserId == null && (status == PurchaseReturnStatus.CANCELLED || status == PurchaseReturnStatus.RETURNED)) {
                 return PageResponse.of(Page.<PurchaseReturn>empty(pageable).map(purchaseReturnMapper::toResponse));
             }
             filterMode = 2;
-        } else if (isWarehouse) {
-            if (currentUserId == null) {
-                return PageResponse.of(Page.<PurchaseReturn>empty(pageable).map(purchaseReturnMapper::toResponse));
-            }
-            filterMode = 1;
         }
 
         Page<PurchaseReturn> page = purchaseReturnRepository.searchReturns(
@@ -748,17 +743,10 @@ public class PurchaseReturnService {
 
         if (isAdmin) return;
 
-        if (isWarehouse) {
-            if (pr.getCreatedBy() == null || currentUserId == null || !currentUserId.equals(pr.getCreatedBy())) {
-                throw new AccessDeniedException("Bạn chỉ có thể xem phiếu hoàn trả do chính mình tạo.");
-            }
-            return;
-        }
-
-        if (isManager) {
+        if (isManager || isWarehouse) {
             if (pr.getStatus() == PurchaseReturnStatus.RETURNED || pr.getStatus() == PurchaseReturnStatus.CANCELLED) {
                 if (pr.getCreatedBy() == null || currentUserId == null || !currentUserId.equals(pr.getCreatedBy())) {
-                    throw new AccessDeniedException("Quản lý chỉ xem được phiếu đã trả về kho hoặc phiếu đã hủy do chính mình tạo.");
+                    throw new AccessDeniedException("Chỉ xem được phiếu đã trả về kho hoặc phiếu đã hủy do chính mình tạo.");
                 }
             }
         }

@@ -23,6 +23,15 @@ public class PaymentResponse {
     @Schema(description = "Mã đơn hàng", example = "DH-20261123-001")
     private String orderCode;
 
+    @Schema(description = "Trạng thái đơn hàng")
+    private String orderStatus;
+
+    @Schema(description = "Tên khách hàng / người nhận")
+    private String customerName;
+
+    @Schema(description = "Số điện thoại khách hàng / người nhận")
+    private String customerPhone;
+
     @Schema(description = "ID phương thức thanh toán", example = "10001")
     private Long paymentMethodId;
 

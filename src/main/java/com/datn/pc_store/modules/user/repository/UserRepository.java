@@ -49,6 +49,23 @@ public interface UserRepository extends JpaRepository<User, Long> {
     );
 
     @Query("""
+        SELECT u FROM User u
+        WHERE (:status IS NULL OR u.status = :status)
+          AND u.role IN :roles
+          AND (:keyword IS NULL OR :keyword = ''
+               OR LOWER(u.username) LIKE LOWER(CONCAT('%', :keyword, '%'))
+               OR LOWER(u.fullName) LIKE LOWER(CONCAT('%', :keyword, '%'))
+               OR LOWER(u.email) LIKE LOWER(CONCAT('%', :keyword, '%'))
+               OR u.phoneNumber LIKE CONCAT('%', :keyword, '%'))
+    """)
+    Page<User> searchUsersByRoles(
+            @Param("keyword") String keyword,
+            @Param("roles") List<RoleType> roles,
+            @Param("status") UserStatus status,
+            Pageable pageable
+    );
+
+    @Query("""
         SELECT u.role, COUNT(u.id)
         FROM User u
         WHERE (:status IS NULL OR u.status = :status)

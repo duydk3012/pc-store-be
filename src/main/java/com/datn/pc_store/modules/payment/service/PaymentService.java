@@ -1,5 +1,6 @@
 package com.datn.pc_store.modules.payment.service;
 
+import com.datn.pc_store.common.dto.PageResponse;
 import com.datn.pc_store.common.exception.BadRequestException;
 import com.datn.pc_store.common.exception.ResourceNotFoundException;
 import com.datn.pc_store.modules.order.entity.Order;
@@ -26,6 +27,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.domain.Page;
+import org.springframework.data.domain.Pageable;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -780,6 +783,39 @@ public class PaymentService {
                 .accountNumber(entity.getAccountNumber())
                 .status(entity.getStatus())
                 .build();
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<PaymentResponse> getAllPayments(
+            String keyword,
+            PaymentStatus status,
+            String methodCode,
+            Instant fromDate,
+            Instant toDate,
+            Pageable pageable,
+            boolean isStaffOrAdmin
+    ) {
+        if (!isStaffOrAdmin) {
+            throw new AccessDeniedException("Chỉ quản trị viên hoặc nhân viên mới có quyền xem danh sách thanh toán");
+        }
+        String trimmedKeyword = keyword == null ? null : keyword.trim();
+        String trimmedMethod = methodCode == null ? null : methodCode.trim();
+        Page<Payment> page = paymentRepository.searchPayments(
+                trimmedKeyword, status, trimmedMethod, fromDate, toDate, pageable
+        );
+        return PageResponse.of(page.map(p -> {
+            Order o = p.getOrder();
+            PaymentResponse resp = toPaymentResponse(p, o != null ? o.getCode() : null);
+            if (o != null) {
+                resp.setOrderStatus(o.getStatus() != null ? o.getStatus().name() : null);
+                var customer = o.getUser();
+                if (customer != null) {
+                    resp.setCustomerName(customer.getFullName() != null ? customer.getFullName() : customer.getUsername());
+                    resp.setCustomerPhone(customer.getPhoneNumber());
+                }
+            }
+            return resp;
+        }));
     }
 
     private PaymentResponse toPaymentResponse(Payment payment, String orderCode) {

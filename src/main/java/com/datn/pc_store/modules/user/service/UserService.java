@@ -49,14 +49,21 @@ public class UserService {
 
     @Transactional(readOnly = true)
     public PageResponse<UserResponse> getAllUsers(String keyword, RoleType role, UserStatus status, Pageable pageable) {
+        return getAllUsers(keyword, role, null, status, pageable);
+    }
+
+    @Transactional(readOnly = true)
+    public PageResponse<UserResponse> getAllUsers(String keyword, RoleType role, List<RoleType> roles, UserStatus status, Pageable pageable) {
         PaginationUtils.validateSort(pageable, SORTABLE_FIELDS);
-        RoleType effectiveRole = role;
         if (SecurityUtils.getCurrentAuthentication().isPresent()
                 && !SecurityUtils.hasRole("ADMIN")
                 && SecurityUtils.hasRole("STAFF_SALES")) {
-            effectiveRole = RoleType.CUSTOMER;
+            return PageResponse.of(userRepository.searchUsers(keyword, RoleType.CUSTOMER, status, pageable).map(userMapper::toResponse));
         }
-        return PageResponse.of(userRepository.searchUsers(keyword, effectiveRole, status, pageable).map(userMapper::toResponse));
+        if (role == null && roles != null && !roles.isEmpty()) {
+            return PageResponse.of(userRepository.searchUsersByRoles(keyword, roles, status, pageable).map(userMapper::toResponse));
+        }
+        return PageResponse.of(userRepository.searchUsers(keyword, role, status, pageable).map(userMapper::toResponse));
     }
 
     @Transactional(readOnly = true)

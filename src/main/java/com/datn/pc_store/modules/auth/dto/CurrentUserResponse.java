@@ -12,6 +12,17 @@ public record CurrentUserResponse(
         String username,
         @Schema(description = "Danh sách quyền của tài khoản", example = "[\"ROLE_CUSTOMER\"]")
         List<String> authorities,
-        boolean emailVerified
+        boolean emailVerified,
+        @Schema(description = "Họ và tên", example = "Nguyễn Văn A")
+        String fullName,
+        @Schema(description = "Địa chỉ email", example = "customer01@example.com")
+        String email,
+        @Schema(description = "Số điện thoại", example = "0901234567")
+        String phoneNumber,
+        @Schema(description = "Địa chỉ", example = "Hà Nội")
+        String address
 ) {
+    public CurrentUserResponse(Long id, String username, List<String> authorities, boolean emailVerified) {
+        this(id, username, authorities, emailVerified, null, null, null, null);
+    }
 }

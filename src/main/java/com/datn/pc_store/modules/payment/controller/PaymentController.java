@@ -1,16 +1,24 @@
 package com.datn.pc_store.modules.payment.controller;
 
+import com.datn.pc_store.common.dto.PageResponse;
 import com.datn.pc_store.common.util.SecurityUtils;
 import com.datn.pc_store.modules.payment.dto.*;
+import com.datn.pc_store.modules.payment.enums.PaymentStatus;
 import com.datn.pc_store.modules.payment.service.PaymentService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
+import org.springdoc.core.annotations.ParameterObject;
+import org.springframework.data.domain.Pageable;
+import org.springframework.data.domain.Sort;
+import org.springframework.data.web.PageableDefault;
+import org.springframework.format.annotation.DateTimeFormat;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
+import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 
@@ -21,6 +29,21 @@ import java.util.Map;
 public class PaymentController {
 
     private final PaymentService paymentService;
+
+    @GetMapping
+    @Operation(summary = "Danh sách giao dịch thanh toán phân trang (Nhân viên/Admin)")
+    public ResponseEntity<PageResponse<PaymentResponse>> getAllPayments(
+            @RequestParam(required = false) String keyword,
+            @RequestParam(required = false) PaymentStatus status,
+            @RequestParam(required = false) String methodCode,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant fromDate,
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) Instant toDate,
+            @ParameterObject @PageableDefault(size = 10, sort = "id", direction = Sort.Direction.DESC) Pageable pageable
+    ) {
+        return ResponseEntity.ok(paymentService.getAllPayments(
+                keyword, status, methodCode, fromDate, toDate, pageable, SecurityUtils.isStaffOrAdmin()
+        ));
+    }
 
     @GetMapping("/methods")
     @Operation(summary = "Danh sách phương thức thanh toán",

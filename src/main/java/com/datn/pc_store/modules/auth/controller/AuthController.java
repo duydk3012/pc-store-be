@@ -114,7 +114,11 @@ public class AuthController {
                 principal.getUsername(),
                 principal.getAuthorities().stream()
                         .map(Object::toString).toList(),
-                principal.isEmailVerified()
+                principal.isEmailVerified(),
+                principal.getFullName(),
+                principal.getEmail(),
+                principal.getPhoneNumber(),
+                principal.getAddress()
         );
     }
 

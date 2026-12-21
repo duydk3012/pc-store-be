@@ -28,4 +28,7 @@ public class TaxReportFilterRequest {
     @Max(value = 12, message = "Tháng phải từ 1 đến 12")
     @Schema(description = "Tháng tính thuế (tùy chọn: 1 - 12)", example = "10")
     private Integer month;
+
+    @Schema(description = "Từ khóa tìm kiếm (mã hóa đơn, mã đơn hàng, tên hoặc SĐT khách hàng)")
+    private String keyword;
 }
