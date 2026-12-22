@@ -25,7 +25,7 @@ import java.util.Map;
 @RestController
 @RequestMapping("/api/payments")
 @RequiredArgsConstructor
-@Tag(name = "Payments (COD & ZaloPay)", description = "Quản lý thanh toán đơn hàng với 2 phương thức: COD và ZaloPay Sandbox (AppID 554)")
+@Tag(name = "Payments (COD & ZaloPay)", description = "Quản lý thanh toán đơn hàng với 2 phương thức: COD và ZaloPay Sandbox Gateway (AppID 2554)")
 public class PaymentController {
 
     private final PaymentService paymentService;
@@ -70,7 +70,7 @@ public class PaymentController {
 
     @PostMapping("/zalopay/create")
     @Operation(summary = "Tạo giao dịch thanh toán ZaloPay Sandbox",
-            description = "Gọi API /v2/create của ZaloPay Sandbox (AppID 554) để sinh link thanh toán (orderUrl) và mã QR cho đơn hàng.")
+            description = "Gọi API /v2/create của ZaloPay Sandbox Gateway (AppID 2554) để sinh link thanh toán (orderUrl) hỗ trợ QR, thẻ ATM nội địa và thẻ quốc tế.")
     public ResponseEntity<ZaloPayCreateResponse> createZaloPayOrder(@Valid @RequestBody ZaloPayCreateRequest request) {
         return ResponseEntity.ok(paymentService.createZaloPayOrder(request, SecurityUtils.getCurrentUserId(), SecurityUtils.isStaffOrAdmin()));
     }

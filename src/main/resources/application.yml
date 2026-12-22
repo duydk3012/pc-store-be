@@ -58,7 +58,7 @@ app:
   cors:
     allowed-origins: ${CORS_ORIGINS:http://localhost:5173} # Vite dev server
   zalopay:
-    app-id: ${ZALOPAY_APP_ID:554}
+    app-id: ${ZALOPAY_APP_ID:2554}
     key1: ${ZALOPAY_KEY1:}
     key2: ${ZALOPAY_KEY2:}
     create-url: ${ZALOPAY_CREATE_URL:https://sb-openapi.zalopay.vn/v2/create}

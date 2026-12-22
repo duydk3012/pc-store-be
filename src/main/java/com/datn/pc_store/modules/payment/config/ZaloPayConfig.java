@@ -12,9 +12,9 @@ import org.springframework.context.annotation.Configuration;
 public class ZaloPayConfig {
 
     /**
-     * AppID tích hợp ZaloPay Sandbox (mặc định: 554)
+     * AppID tích hợp ZaloPay Sandbox Gateway (mặc định: 2554)
      */
-    private int appId = 554;
+    private int appId = 2554;
 
     /**
      * Key1 dùng để tạo chữ ký MAC khi gọi API Tạo đơn (/v2/create) và Truy vấn trạng thái (/v2/query)

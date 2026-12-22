@@ -53,7 +53,7 @@ class PaymentServiceTest {
     @InjectMocks
     private PaymentService paymentService;
 
-    private static final String KEY2 = "uUfsWgfLkRLzq6W2uNXTCxrfxs51auny";
+    private static final String KEY2 = "trMrHtvjo6myautxDUiAcYsVtaeQ8nhf";
 
     private PaymentMethodEntity codMethod;
     private PaymentMethodEntity zaloPayMethod;
@@ -74,11 +74,11 @@ class PaymentServiceTest {
                 .name("Thanh toán trực tuyến ZaloPay")
                 .type(PaymentMethodType.ONLINE)
                 .bankName("ZaloPay Sandbox")
-                .accountNumber("554")
+                .accountNumber("2554")
                 .status(PaymentMethodStatus.ACTIVE)
                 .build();
 
-        lenient().when(zaloPayConfig.getAppId()).thenReturn(554);
+        lenient().when(zaloPayConfig.getAppId()).thenReturn(2554);
         lenient().when(zaloPayConfig.getKey2()).thenReturn(KEY2);
     }
 
@@ -117,7 +117,7 @@ class PaymentServiceTest {
     @DisplayName("handleZaloPayCallback cập nhật trạng thái SUCCESS khi chữ ký Key2 hợp lệ")
     void testHandleZaloPayCallback_Success() {
         String appTransId = "261123_1001_654321";
-        String dataJson = "{\"app_id\":554,\"app_trans_id\":\"" + appTransId + "\",\"amount\":2500000,\"server_time\":1700000000000}";
+        String dataJson = "{\"app_id\":2554,\"app_trans_id\":\"" + appTransId + "\",\"amount\":2500000,\"server_time\":1700000000000}";
         String mac = ZaloPayUtil.hmacSHA256(KEY2, dataJson);
 
         Payment pendingPayment = Payment.builder()
@@ -152,7 +152,7 @@ class PaymentServiceTest {
     @DisplayName("handleZaloPayCallback trả về -1 khi sai chữ ký Key2")
     void testHandleZaloPayCallback_InvalidMac() {
         ZaloPayCallbackRequest callbackReq = ZaloPayCallbackRequest.builder()
-                .data("{\"app_id\":554,\"app_trans_id\":\"261123_1001_654321\"}")
+                .data("{\"app_id\":2554,\"app_trans_id\":\"261123_1001_654321\"}")
                 .mac("wrong_mac_signature")
                 .type(1)
                 .build();

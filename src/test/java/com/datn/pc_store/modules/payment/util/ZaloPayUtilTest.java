@@ -10,14 +10,14 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ZaloPayUtilTest {
 
-    private static final int APP_ID = 554;
-    private static final String KEY1 = "8NdU5pG5R2spGHGhyO99HN1OhD8IQJBn";
-    private static final String KEY2 = "uUfsWgfLkRLzq6W2uNXTCxrfxs51auny";
+    private static final int APP_ID = 2554;
+    private static final String KEY1 = "sdngKKJmqEMzvh5QQcdD2A9XBSKUNaYn";
+    private static final String KEY2 = "trMrHtvjo6myautxDUiAcYsVtaeQ8nhf";
 
     @Test
     @DisplayName("hmacSHA256 sinh chuỗi hex 64 ký tự chuẩn")
     void testHmacSHA256() {
-        String mac = ZaloPayUtil.hmacSHA256(KEY1, "554|261123_10001_123456|user_10|500000|1700000000000|{}|[]");
+        String mac = ZaloPayUtil.hmacSHA256(KEY1, "2554|261123_10001_123456|user_10|500000|1700000000000|{}|[]");
         assertNotNull(mac);
         assertEquals(64, mac.length());
         assertTrue(mac.matches("^[0-9a-f]{64}$"));
@@ -34,7 +34,7 @@ class ZaloPayUtilTest {
     @Test
     @DisplayName("verifyCallbackMac xác thực chữ ký Callback bằng Key2 chính xác")
     void testVerifyCallbackMac() {
-        String callbackData = "{\"app_id\":554,\"app_trans_id\":\"261123_10001_123456\",\"amount\":500000}";
+        String callbackData = "{\"app_id\":2554,\"app_trans_id\":\"261123_10001_123456\",\"amount\":500000}";
         String validMac = ZaloPayUtil.hmacSHA256(KEY2, callbackData);
 
         assertTrue(ZaloPayUtil.verifyCallbackMac(callbackData, validMac, KEY2));
@@ -53,7 +53,7 @@ class ZaloPayUtilTest {
         params.put("discountamount", "0");
         params.put("status", "1");
 
-        String raw = "554|261123_10001_123456|38||500000|0|1";
+        String raw = "2554|261123_10001_123456|38||500000|0|1";
         params.put("checksum", ZaloPayUtil.hmacSHA256(KEY2, raw));
 
         assertTrue(ZaloPayUtil.verifyRedirectChecksum(params, KEY2));

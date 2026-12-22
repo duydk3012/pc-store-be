@@ -28,7 +28,7 @@ public class PaymentMethodResponse {
     @Schema(description = "Tên ngân hàng / cổng thanh toán", example = "ZaloPay Sandbox")
     private String bankName;
 
-    @Schema(description = "Số tài khoản / AppID tích hợp", example = "554")
+    @Schema(description = "Số tài khoản / AppID tích hợp", example = "2554")
     private String accountNumber;
 
     @Schema(description = "Trạng thái hoạt động", example = "ACTIVE")
