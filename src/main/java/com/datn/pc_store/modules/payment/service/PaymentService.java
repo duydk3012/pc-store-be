@@ -268,7 +268,7 @@ public class PaymentService {
     // ========================================================================
 
     /**
-     * Tạo giao dịch thanh toán trên cổng ZaloPay Sandbox (AppID 554).
+     * Tạo giao dịch thanh toán trên cổng ZaloPay Sandbox Gateway (AppID 2554).
      */
     @Transactional
     public ZaloPayCreateResponse createZaloPayOrder(ZaloPayCreateRequest request, Long currentUserId, boolean isStaffOrAdmin) {
@@ -718,6 +718,7 @@ public class PaymentService {
             if (redirectUrl != null && !redirectUrl.isBlank()) {
                 embed.put("redirecturl", redirectUrl);
             }
+            embed.put("preferred_payment_method", List.of());
             embed.put("orderId", order.getId());
             embed.put("orderCode", order.getCode());
             return OBJECT_MAPPER.writeValueAsString(embed);
