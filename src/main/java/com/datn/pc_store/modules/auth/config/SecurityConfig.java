@@ -65,8 +65,8 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.GET, reviews, reviews + "/{id}").permitAll()
                         .requestMatchers(reviews, reviews + "/**").authenticated()
 
-                        // Favorites belong to the signed-in customer and are private to that account.
-                        .requestMatchers("/api/favorites", "/api/favorites/**").hasRole("CUSTOMER")
+                        // Favorites belong to the signed-in user and are private to that account.
+                        .requestMatchers("/api/favorites", "/api/favorites/**").authenticated()
 
                         // Cart-based recommendations require an authenticated user session.
                         .requestMatchers(HttpMethod.GET, "/api/recommendations/for-cart").authenticated()
