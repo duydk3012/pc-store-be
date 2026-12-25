@@ -31,6 +31,7 @@ import com.datn.pc_store.modules.systemlog.dto.SystemLogCreateCommand;
 import com.datn.pc_store.modules.systemlog.enums.SystemLogAction;
 import com.datn.pc_store.modules.systemlog.enums.SystemLogModule;
 import com.datn.pc_store.modules.systemlog.event.SystemLogPublisher;
+import com.datn.pc_store.modules.warranty.service.WarrantyTerminationService;
 import jakarta.persistence.EntityManager;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -70,6 +71,7 @@ public class PurchaseReturnService {
     private final EntityManager entityManager;
     private final DeliveryService deliveryService;
     private final SystemLogPublisher systemLogPublisher;
+    private final WarrantyTerminationService warrantyTerminationService;
 
     @Transactional(readOnly = true)
     public PageResponse<PurchaseReturnResponse> getAllReturns(
@@ -358,12 +360,17 @@ public class PurchaseReturnService {
                 if (!isAdmin && !isManager) {
                     throw new AccessDeniedException("Chỉ Quản lý (MANAGER) hoặc Quản trị viên (ADMIN) mới có quyền xác nhận NCC đã nhận hàng hoàn.");
                 }
+                List<ProductSerial> terminatedSerials = new ArrayList<>();
                 for (PurchaseReturnItem item : pr.getItems()) {
                     ProductSerial ps = item.getProductSerial();
                     if (ps != null) {
                         ps.setStatus(ProductSerialStatus.RETURNED);
                         ps.setTerminated(true);
+                        terminatedSerials.add(ps);
                     }
+                }
+                if (warrantyTerminationService != null && !terminatedSerials.isEmpty()) {
+                    warrantyTerminationService.deactivateWarrantiesForReturnedSerials(terminatedSerials);
                 }
             }
             case CANCELLED -> {

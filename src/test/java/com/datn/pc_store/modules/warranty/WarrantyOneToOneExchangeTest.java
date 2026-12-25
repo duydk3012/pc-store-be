@@ -3,6 +3,8 @@ package com.datn.pc_store.modules.warranty;
 import com.datn.pc_store.common.exception.BadRequestException;
 import com.datn.pc_store.modules.brand.repository.BrandRepository;
 import com.datn.pc_store.modules.category.repository.CategoryRepository;
+import com.datn.pc_store.modules.delivery.enums.DeliveryStatus;
+import com.datn.pc_store.modules.delivery.handler.PurchaseReturnDeliveryHandler;
 import com.datn.pc_store.modules.delivery.service.DeliveryService;
 import com.datn.pc_store.modules.goodsreceipt.entity.GoodsReceipt;
 import com.datn.pc_store.modules.goodsreceipt.entity.ProductSerial;
@@ -39,6 +41,7 @@ import com.datn.pc_store.modules.purchasereturn.dto.PurchaseReturnItemResponse;
 import com.datn.pc_store.modules.purchasereturn.dto.PurchaseReturnResponse;
 import com.datn.pc_store.modules.purchasereturn.entity.PurchaseReturn;
 import com.datn.pc_store.modules.purchasereturn.entity.PurchaseReturnItem;
+import com.datn.pc_store.modules.purchasereturn.enums.PurchaseReturnStatus;
 import com.datn.pc_store.modules.purchasereturn.mapper.PurchaseReturnMapper;
 import com.datn.pc_store.modules.purchasereturn.repository.PurchaseReturnItemRepository;
 import com.datn.pc_store.modules.purchasereturn.repository.PurchaseReturnRepository;
@@ -49,6 +52,7 @@ import com.datn.pc_store.modules.systemlog.event.SystemLogPublisher;
 import com.datn.pc_store.modules.user.entity.User;
 import com.datn.pc_store.modules.user.repository.UserRepository;
 import com.datn.pc_store.modules.warranty.dto.AdminWarrantyRequestResponse;
+import com.datn.pc_store.modules.warranty.dto.AdminWarrantyResponse;
 import com.datn.pc_store.modules.warranty.dto.CustomerWarrantyLookupResponse;
 import com.datn.pc_store.modules.warranty.dto.TechnicalHandlingUpdateRequest;
 import com.datn.pc_store.modules.warranty.dto.WarrantyExchangeRequest;
@@ -72,6 +76,7 @@ import com.datn.pc_store.modules.warranty.service.AdminWarrantyService;
 import com.datn.pc_store.modules.warranty.service.CustomerWarrantyService;
 import com.datn.pc_store.modules.warranty.service.WarrantyActivationService;
 import com.datn.pc_store.modules.warranty.service.WarrantyRequestService;
+import com.datn.pc_store.modules.warranty.service.WarrantyTerminationService;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -133,7 +138,9 @@ class WarrantyOneToOneExchangeTest {
     private AdminWarrantyService adminWarrantyService;
     private CustomerWarrantyService customerWarrantyService;
     private ProductSerialService productSerialService;
+    private WarrantyTerminationService warrantyTerminationService;
     private PurchaseReturnService purchaseReturnService;
+    private PurchaseReturnDeliveryHandler purchaseReturnDeliveryHandler;
     private OrderService orderService;
 
     @BeforeEach
@@ -196,6 +203,13 @@ class WarrantyOneToOneExchangeTest {
                 requests,
                 productStockService
         );
+        warrantyTerminationService = new WarrantyTerminationService(
+                warranties,
+                requests,
+                orderItemSerials,
+                productSerials,
+                systemLogPublisher
+        );
         purchaseReturnService = new PurchaseReturnService(
                 purchaseReturnRepository,
                 purchaseReturnItemRepository,
@@ -206,7 +220,13 @@ class WarrantyOneToOneExchangeTest {
                 purchaseReturnMapper,
                 entityManager,
                 deliveryService,
-                systemLogPublisher
+                systemLogPublisher,
+                warrantyTerminationService
+        );
+        purchaseReturnDeliveryHandler = new PurchaseReturnDeliveryHandler(
+                purchaseReturnRepository,
+                systemLogPublisher,
+                warrantyTerminationService
         );
         orderService = new OrderService(
                 orders,
@@ -762,5 +782,167 @@ class WarrantyOneToOneExchangeTest {
         assertThrows(BadRequestException.class,
                 () -> orderService.updateStatus(990L, OrderStatus.RETURNED, 1L, true));
         verify(orderSerialService, never()).releaseIncludingSold(anyLong());
+    }
+
+    @Test
+    @DisplayName("Case 8: Serial lỗi đổi 1:1 hoàn trả NCC (RETURNED + isTerminated) -> inactive cho serial cũ, serial kế thừa vẫn ACTIVE và tạo phiếu bảo hành bình thường")
+    void returnedTerminatedOldSerialIsInactiveWhileInheritedSerialRemainsActiveAndClaimable() {
+        Order order = new Order();
+        order.setId(410L);
+        order.setCode("ORD-410");
+        order.setUserId(60L);
+        User customer = new User();
+        customer.setId(60L);
+        customer.setFullName("Khách D");
+
+        ProductSerial oldSerial = serial(700L, 10L, "SN-OLD-TERM", ProductSerialStatus.RETURNING);
+        ProductSerial inheritedSerial = serial(701L, 10L, "SN-NEW-INHERIT", ProductSerialStatus.SOLD);
+
+        stubCommonWarrantyDeviceContext(120L, 220L, 10L, oldSerial, order, customer);
+        Warranty w = warranties.findById(120L).orElseThrow();
+        OrderItemSerial ois = orderItemSerials.findById(220L).orElseThrow();
+
+        WarrantyRequest completedExchange = new WarrantyRequest();
+        completedExchange.setId(40L);
+        completedExchange.setRequestCode("WR-EX-700");
+        completedExchange.setWarrantyId(120L);
+        completedExchange.setCustomerId(60L);
+        completedExchange.setStatus(WarrantyRequestStatus.COMPLETED);
+        completedExchange.setFaultType(WarrantyFaultType.MANUFACTURER);
+        completedExchange.setResolutionType(WarrantyResolutionType.EXCHANGE_1_1);
+        completedExchange.setDefectiveSerialId(700L);
+        completedExchange.setReplacementSerialId(701L);
+        completedExchange.setExchangedAt(Instant.now().minus(2, ChronoUnit.DAYS));
+        completedExchange.setCompletedAt(Instant.now().minus(2, ChronoUnit.DAYS));
+
+        WarrantyPart installedPart = new WarrantyPart();
+        installedPart.setId(790L);
+        installedPart.setWarrantyRequestId(40L);
+        installedPart.setType(WarrantyPartType.WARRANTY);
+        installedPart.setProductId(10L);
+        installedPart.setQuantity(1);
+        installedPart.setStatus(WarrantyPartStatus.INSTALLED);
+
+        WarrantyPartSerial replacementLink = new WarrantyPartSerial();
+        replacementLink.setWarrantyPartId(790L);
+        replacementLink.setProductSerialId(701L);
+
+        // 1. Hoàn trả NCC giao thành công -> oldSerial chuyển RETURNED & isTerminated = true
+        PurchaseReturn pr = PurchaseReturn.builder()
+                .id(980L)
+                .code("PR-TERM-01")
+                .supplierId(90L)
+                .status(PurchaseReturnStatus.DELIVERING)
+                .items(List.of(PurchaseReturnItem.builder().productSerial(oldSerial).unitCost(10_000_000L).build()))
+                .build();
+        when(purchaseReturnRepository.findForUpdate(980L)).thenReturn(Optional.of(pr));
+        when(orderItemSerials.findAllByProductSerialId(700L)).thenReturn(List.of(ois));
+        when(requests.findByReplacementSerialIdAndStatus(700L, WarrantyRequestStatus.COMPLETED)).thenReturn(List.of());
+        when(requests.findCompletedExchangesByOrderItemSerialId(220L)).thenReturn(List.of(completedExchange));
+        when(productSerials.findById(701L)).thenReturn(Optional.of(inheritedSerial));
+
+        purchaseReturnDeliveryHandler.onTerminalStatus(980L, DeliveryStatus.DELIVERED);
+
+        assertEquals(ProductSerialStatus.RETURNED, oldSerial.getStatus());
+        assertTrue(oldSerial.isTerminated());
+        // Warranty gốc trong DB vẫn giữ status = true vì SN-NEW-INHERIT đang kế thừa
+        assertTrue(w.isStatus());
+        verify(warranties, never()).save(argThat(saved -> !saved.isStatus()));
+
+        // 2. Tra cứu public & admin trên serial cũ (đã trả NCC + terminated) -> VOIDED / inactive
+        when(warranties.findBySerialNumber("SN-OLD-TERM")).thenReturn(List.of(w));
+        when(productSerials.findFirstBySerialNumberIgnoreCase("SN-OLD-TERM")).thenReturn(Optional.of(oldSerial));
+        when(requests.existsByDefectiveSerialIdAndStatus(700L, WarrantyRequestStatus.COMPLETED)).thenReturn(true);
+        when(requests.findByWarrantyIdInOrderByCreatedDateAsc(List.of(120L))).thenReturn(List.of(completedExchange));
+
+        CustomerWarrantyLookupResponse oldPublicLookup = customerWarrantyService.lookupBySerialNumber("SN-OLD-TERM");
+        assertFalse(oldPublicLookup.active());
+        assertEquals("VOIDED", oldPublicLookup.status());
+        assertEquals(0L, oldPublicLookup.remainingDays());
+        assertTrue(oldPublicLookup.retiredByExchange());
+        assertEquals("SN-NEW-INHERIT", oldPublicLookup.currentActiveSerialNumber());
+
+        AdminWarrantyResponse oldAdminLookup = adminWarrantyService.getWarrantyBySerial("SN-OLD-TERM");
+        assertFalse(oldAdminLookup.active());
+        assertEquals("VOIDED", oldAdminLookup.status());
+        assertEquals(0L, oldAdminLookup.remainingDays());
+
+        // 3. Tra cứu public & admin trên serial kế thừa (SN-NEW-INHERIT) -> vẫn ACTIVE bình thường
+        when(warranties.findBySerialNumber("SN-NEW-INHERIT")).thenReturn(List.of());
+        when(partSerials.findByReplacementSerialNumber("SN-NEW-INHERIT", WarrantyPartStatus.INSTALLED))
+                .thenReturn(List.of(replacementLink));
+        when(parts.findById(790L)).thenReturn(Optional.of(installedPart));
+        when(requests.findById(40L)).thenReturn(Optional.of(completedExchange));
+        when(warranties.findByOrderItemSerialId(220L)).thenReturn(List.of(w));
+        when(productSerials.findFirstBySerialNumberIgnoreCase("SN-NEW-INHERIT")).thenReturn(Optional.of(inheritedSerial));
+        when(requests.existsByDefectiveSerialIdAndStatus(701L, WarrantyRequestStatus.COMPLETED)).thenReturn(false);
+
+        CustomerWarrantyLookupResponse newPublicLookup = customerWarrantyService.lookupBySerialNumber("SN-NEW-INHERIT");
+        assertTrue(newPublicLookup.active());
+        assertEquals("ACTIVE", newPublicLookup.status());
+        assertTrue(newPublicLookup.remainingDays() > 0);
+        assertTrue(newPublicLookup.replacementSerial());
+        assertFalse(newPublicLookup.retiredByExchange());
+
+        AdminWarrantyResponse newAdminLookup = adminWarrantyService.getWarrantyBySerial("SN-NEW-INHERIT");
+        assertTrue(newAdminLookup.active());
+        assertEquals("ACTIVE", newAdminLookup.status());
+        assertTrue(newAdminLookup.remainingDays() > 0);
+        assertEquals("SN-NEW-INHERIT", newAdminLookup.serialNumber());
+
+        // 4. Tạo phiếu bảo hành mới cho serial kế thừa SN-NEW-INHERIT -> thành công bình thường
+        when(orderItemSerials.lockForWarranty(120L)).thenReturn(Optional.of(ois));
+        when(requests.existsForSerial(eq(220L), anyList())).thenReturn(false);
+        when(users.existsById(60L)).thenReturn(true);
+        when(requests.save(any(WarrantyRequest.class))).thenAnswer(inv -> {
+            WarrantyRequest r = inv.getArgument(0);
+            if (r.getId() == null) r.setId(41L);
+            return r;
+        });
+
+        var newReq = warrantyRequestService.create(
+                new WarrantyRequestCreateRequest(120L, 60L, "Quạt kêu nhẹ trên máy mới đổi", List.of())
+        );
+        assertNotNull(newReq);
+        assertEquals(WarrantyRequestStatus.PENDING, newReq.status());
+    }
+
+    @Test
+    @DisplayName("Case 9: Serial hoàn trả NCC (RETURNED + isTerminated) và không còn serial kế thừa active -> chuyển Warranty.status = false (inactive)")
+    void returnedTerminatedSerialWithoutActiveReplacementDeactivatesWarrantyInDb() {
+        ProductSerial returnedSerial = serial(710L, 10L, "SN-NO-REPLACE", ProductSerialStatus.RETURNING);
+        OrderItemSerial ois = new OrderItemSerial();
+        ois.setId(230L);
+        ois.setProductSerialId(710L);
+
+        Warranty w = new Warranty();
+        w.setId(130L);
+        w.setOrderItemSerialId(230L);
+        w.setStatus(true);
+        w.setStartDate(Instant.now().minus(5, ChronoUnit.DAYS));
+        w.setEndDate(Instant.now().plus(360, ChronoUnit.DAYS));
+
+        PurchaseReturn pr = PurchaseReturn.builder()
+                .id(981L)
+                .code("PR-TERM-02")
+                .supplierId(90L)
+                .status(PurchaseReturnStatus.DELIVERING)
+                .items(List.of(PurchaseReturnItem.builder().productSerial(returnedSerial).unitCost(10_000_000L).build()))
+                .build();
+
+        when(purchaseReturnRepository.findForUpdate(981L)).thenReturn(Optional.of(pr));
+        when(orderItemSerials.findAllByProductSerialId(710L)).thenReturn(List.of(ois));
+        when(requests.findByReplacementSerialIdAndStatus(710L, WarrantyRequestStatus.COMPLETED)).thenReturn(List.of());
+        when(requests.findCompletedExchangesByOrderItemSerialId(230L)).thenReturn(List.of());
+        when(warranties.findByOrderItemSerialId(230L)).thenReturn(List.of(w));
+
+        purchaseReturnDeliveryHandler.onTerminalStatus(981L, DeliveryStatus.DELIVERED);
+
+        assertEquals(ProductSerialStatus.RETURNED, returnedSerial.getStatus());
+        assertTrue(returnedSerial.isTerminated());
+        assertFalse(w.isStatus());
+        assertNotNull(w.getNote());
+        assertTrue(w.getNote().contains("SN-NO-REPLACE"));
+        verify(warranties).save(w);
     }
 }

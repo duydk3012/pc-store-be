@@ -37,6 +37,8 @@ public interface WarrantyRequestRepository extends JpaRepository<WarrantyRequest
 
     boolean existsByDefectiveSerialId(Long defectiveSerialId);
 
+    List<WarrantyRequest> findByReplacementSerialIdAndStatus(Long replacementSerialId, WarrantyRequestStatus status);
+
     @Query("""
         select count(r) > 0 from WarrantyRequest r
         join Warranty w on w.id = r.warrantyId

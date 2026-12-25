@@ -86,7 +86,10 @@ public class AdminWarrantyService {
                 .map(w -> buildWarrantyResponse(w, now))
                 .filter(res -> {
                     if (serialNumber != null && !serialNumber.isBlank()) {
-                        if (res.serialNumber() == null || !res.serialNumber().toLowerCase().contains(serialNumber.trim().toLowerCase())) {
+                        String snFilter = serialNumber.trim().toLowerCase();
+                        boolean snMatch = (res.serialNumber() != null && res.serialNumber().toLowerCase().contains(snFilter))
+                                || (res.currentActiveSerialNumber() != null && res.currentActiveSerialNumber().toLowerCase().contains(snFilter));
+                        if (!snMatch) {
                             return false;
                         }
                     }
@@ -103,6 +106,7 @@ public class AdminWarrantyService {
                     if (keyword != null && !keyword.isBlank()) {
                         String kw = keyword.trim().toLowerCase();
                         boolean match = (res.serialNumber() != null && res.serialNumber().toLowerCase().contains(kw))
+                                || (res.currentActiveSerialNumber() != null && res.currentActiveSerialNumber().toLowerCase().contains(kw))
                                 || (res.productName() != null && res.productName().toLowerCase().contains(kw))
                                 || (res.customerName() != null && res.customerName().toLowerCase().contains(kw))
                                 || (res.customerPhone() != null && res.customerPhone().contains(kw))
@@ -142,9 +146,13 @@ public class AdminWarrantyService {
 
     public AdminWarrantyResponse getWarrantyBySerial(String serialNumber) {
         Instant now = Instant.now();
-        List<Warranty> list = resolveWarrantiesBySerial(serialNumber);
+        String cleanSerial = serialNumber != null ? serialNumber.trim() : "";
+        List<Warranty> list = resolveWarrantiesBySerial(cleanSerial);
         Warranty primary = selectPrimaryWarranty(list, now);
-        return buildWarrantyResponse(primary, now);
+        ProductSerial queriedSerial = cleanSerial.isEmpty()
+                ? null
+                : productSerials.findFirstBySerialNumberIgnoreCase(cleanSerial).orElse(null);
+        return buildWarrantyResponse(primary, now, queriedSerial);
     }
 
     @Transactional
@@ -886,7 +894,8 @@ public class AdminWarrantyService {
 
         List<Warranty> ws = wsOpt.get();
         Warranty w = selectPrimaryWarranty(ws, now);
-        AdminWarrantyResponse wRes = buildWarrantyResponse(w, now);
+        ProductSerial queriedSerial = productSerials.findFirstBySerialNumberIgnoreCase(cleanSerial).orElse(null);
+        AdminWarrantyResponse wRes = buildWarrantyResponse(w, now, queriedSerial);
 
         List<Long> warrantyIds = ws.stream().map(Warranty::getId).toList();
         List<WarrantyRequest> reqs = warrantyIds.isEmpty()
@@ -1163,8 +1172,13 @@ public class AdminWarrantyService {
     }
 
     private AdminWarrantyResponse buildWarrantyResponse(Warranty w, Instant now) {
+        return buildWarrantyResponse(w, now, null);
+    }
+
+    private AdminWarrantyResponse buildWarrantyResponse(Warranty w, Instant now, ProductSerial queriedSerial) {
         String serialNumber = "";
         Long productSerialId = null;
+        ProductSerial originPs = null;
         Long productId = null;
         String productName = "Sản phẩm bảo hành";
         String productCode = "";
@@ -1185,7 +1199,8 @@ public class AdminWarrantyService {
                 if (productSerialId != null) {
                     Optional<ProductSerial> psOpt = productSerials.findById(productSerialId);
                     if (psOpt.isPresent()) {
-                        serialNumber = psOpt.get().getSerialNumber();
+                        originPs = psOpt.get();
+                        serialNumber = originPs.getSerialNumber();
                     }
                 }
                 if (ois.getOrderItemId() != null) {
@@ -1243,11 +1258,44 @@ public class AdminWarrantyService {
             }
         }
 
-        boolean isActive = w.isStatus() && w.getEndDate() != null && now.isBefore(w.getEndDate());
+        long requestsCount = requests.countByWarrantyId(w.getId());
+        String currentActiveSerialNumber = serialNumber;
+        ProductSerial latestActivePs = originPs;
+        if (w.getOrderItemSerialId() != null) {
+            Long latestActiveId = requests.findCompletedExchangesByOrderItemSerialId(w.getOrderItemSerialId()).stream()
+                    .map(WarrantyRequest::getReplacementSerialId)
+                    .filter(Objects::nonNull)
+                    .findFirst()
+                    .orElse(null);
+            if (latestActiveId != null) {
+                ProductSerial activePs = productSerials.findById(latestActiveId).orElse(null);
+                if (activePs != null) {
+                    latestActivePs = activePs;
+                    if (activePs.getSerialNumber() != null && !activePs.getSerialNumber().isBlank()) {
+                        currentActiveSerialNumber = activePs.getSerialNumber();
+                    }
+                }
+            }
+        }
+
+        ProductSerial targetSerial = queriedSerial != null ? queriedSerial : latestActivePs;
+        boolean serialReturnedAndTerminated = WarrantyTerminationService.isReturnedAndTerminated(targetSerial);
+
+        Long displayProductSerialId = (queriedSerial != null && queriedSerial.getId() != null)
+                ? queriedSerial.getId()
+                : productSerialId;
+        String displaySerialNumber = (queriedSerial != null && queriedSerial.getSerialNumber() != null && !queriedSerial.getSerialNumber().isBlank())
+                ? queriedSerial.getSerialNumber()
+                : serialNumber;
+
+        boolean retiredByExchange = displayProductSerialId != null
+                && requests.existsByDefectiveSerialIdAndStatus(displayProductSerialId, WarrantyRequestStatus.COMPLETED);
+
+        boolean isActive = !serialReturnedAndTerminated && w.isStatus() && w.getEndDate() != null && now.isBefore(w.getEndDate());
         long remainingDays = isActive ? Duration.between(now, w.getEndDate()).toDays() : 0L;
 
         String statusStr;
-        if (!w.isStatus()) {
+        if (!w.isStatus() || serialReturnedAndTerminated) {
             statusStr = "VOIDED";
         } else if (w.getEndDate() == null || !now.isBefore(w.getEndDate())) {
             statusStr = "EXPIRED";
@@ -1257,31 +1305,13 @@ public class AdminWarrantyService {
             statusStr = "ACTIVE";
         }
 
-        long requestsCount = requests.countByWarrantyId(w.getId());
-        boolean retiredByExchange = productSerialId != null
-                && requests.existsByDefectiveSerialIdAndStatus(productSerialId, WarrantyRequestStatus.COMPLETED);
-        String currentActiveSerialNumber = serialNumber;
-        if (w.getOrderItemSerialId() != null) {
-            Long latestActiveId = requests.findCompletedExchangesByOrderItemSerialId(w.getOrderItemSerialId()).stream()
-                    .map(WarrantyRequest::getReplacementSerialId)
-                    .filter(Objects::nonNull)
-                    .findFirst()
-                    .orElse(null);
-            if (latestActiveId != null) {
-                String activeSn = lookupSerialNumber(latestActiveId);
-                if (activeSn != null && !activeSn.isBlank()) {
-                    currentActiveSerialNumber = activeSn;
-                }
-            }
-        }
-
         return new AdminWarrantyResponse(
                 w.getId(),
                 w.getOrderItemSerialId(),
                 orderId,
                 orderCode,
-                productSerialId != null ? productSerialId : 0L,
-                serialNumber,
+                displayProductSerialId != null ? displayProductSerialId : 0L,
+                displaySerialNumber,
                 productId,
                 productName,
                 productCode,

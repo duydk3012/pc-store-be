@@ -17,6 +17,8 @@ public interface OrderItemSerialRepository extends JpaRepository<OrderItemSerial
 
     Optional<OrderItemSerial> findFirstByProductSerialIdOrderByIdDesc(Long productSerialId);
 
+    List<OrderItemSerial> findAllByProductSerialId(Long productSerialId);
+
     @Query("SELECT ois FROM OrderItemSerial ois JOIN OrderItem oi ON oi.id = ois.orderItemId WHERE oi.order.id = :orderId")
     List<OrderItemSerial> findAllByOrderId(@Param("orderId") Long orderId);
 

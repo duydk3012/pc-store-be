@@ -86,6 +86,7 @@ public class CustomerWarrantyService {
         String displaySerialNumber = cleanSerial;
         Long replacementProductId = null;
         Long queriedSerialId = null;
+        ProductSerial queriedSerial = null;
 
         List<Warranty> directWarranties = warranties.findBySerialNumber(cleanSerial);
         if (!directWarranties.isEmpty()) {
@@ -116,6 +117,7 @@ public class CustomerWarrantyService {
 
             ProductSerial replacementPs = productSerials.findById(wps.getProductSerialId()).orElse(null);
             if (replacementPs != null) {
+                queriedSerial = replacementPs;
                 displaySerialNumber = replacementPs.getSerialNumber();
                 replacementProductId = replacementPs.getProductId();
             }
@@ -147,6 +149,7 @@ public class CustomerWarrantyService {
             if (originPs != null) {
                 originalSerialNumber = originPs.getSerialNumber();
                 if (!replacementSerial) {
+                    queriedSerial = originPs;
                     displaySerialNumber = originPs.getSerialNumber();
                 }
             }
@@ -183,9 +186,16 @@ public class CustomerWarrantyService {
         String customerName = customer != null ? customer.getFullName() : "";
         String customerPhone = customer != null ? customer.getPhoneNumber() : "";
 
+        boolean serialReturnedAndTerminated = WarrantyTerminationService.isReturnedAndTerminated(queriedSerial);
+
         Map<Long, WarrantyPolicy> policyMap = loadPolicyMap(sortedWarranties);
         List<CustomerWarrantyLookupResponse.PolicyItem> policyItems = sortedWarranties.stream()
-                .map(w -> toPolicyItem(w, w.getWarrantyPolicyId() != null ? policyMap.get(w.getWarrantyPolicyId()) : null, now))
+                .map(w -> toPolicyItem(
+                        w,
+                        w.getWarrantyPolicyId() != null ? policyMap.get(w.getWarrantyPolicyId()) : null,
+                        now,
+                        serialReturnedAndTerminated
+                ))
                 .toList();
 
         CustomerWarrantyLookupResponse.PolicyItem primaryPolicy = policyItems.get(0);
@@ -196,7 +206,8 @@ public class CustomerWarrantyService {
                 : requests.findByWarrantyIdInOrderByCreatedDateAsc(allWarrantyIds);
 
         List<CustomerWarrantyLookupResponse.TimelineItem> timeline = buildPublicTimeline(
-                primary, purchaseDate, replacementSerial, originalSerialNumber, primaryPolicy, reqList, now);
+                primary, purchaseDate, replacementSerial, originalSerialNumber, primaryPolicy, reqList, now,
+                serialReturnedAndTerminated, displaySerialNumber, currentActiveSerialNumber);
 
         return new CustomerWarrantyLookupResponse(
                 displaySerialNumber,
@@ -403,21 +414,25 @@ public class CustomerWarrantyService {
                             ? serialMap.get(ois.getProductSerialId())
                             : null;
                     String originSerial = originPs != null ? originPs.getSerialNumber() : "";
-                    String currentSerial = resolveLatestReplacementSerial(
+                    ProductSerial currentPs = resolveLatestReplacementProductSerial(
                             requestsByOisId.getOrDefault(w.getOrderItemSerialId(), List.of()),
                             partsByRequestId,
                             partSerialsByPartId,
                             serialMap,
                             productId,
-                            originSerial
+                            originPs
                     );
+                    String currentSerial = (currentPs != null && currentPs.getSerialNumber() != null && !currentPs.getSerialNumber().isBlank())
+                            ? currentPs.getSerialNumber()
+                            : originSerial;
+                    boolean effectiveSerialInactive = WarrantyTerminationService.isReturnedAndTerminated(currentPs);
 
                     WarrantyPolicy wp = w.getWarrantyPolicyId() != null ? policyMap.get(w.getWarrantyPolicyId()) : null;
                     String policyName = wp != null ? wp.getName() : "Chính sách tiêu chuẩn";
                     int durationDays = wp != null ? wp.getDurationDays() : 365;
 
-                    String statusStr = resolveStatus(w, now);
-                    boolean active = isActive(w, now);
+                    String statusStr = effectiveSerialInactive ? "VOIDED" : resolveStatus(w, now);
+                    boolean active = !effectiveSerialInactive && isActive(w, now);
                     long remainingDays = active ? Duration.between(now, w.getEndDate()).toDays() : 0L;
                     long reqCount = requestsByWarrantyId.getOrDefault(w.getId(), List.of()).size();
 
@@ -556,12 +571,12 @@ public class CustomerWarrantyService {
     }
 
     private CustomerWarrantyLookupResponse.PolicyItem toPolicyItem(
-            Warranty w, WarrantyPolicy wp, Instant now) {
+            Warranty w, WarrantyPolicy wp, Instant now, boolean serialReturnedAndTerminated) {
         String policyName = wp != null ? wp.getName() : "Chính sách tiêu chuẩn";
         String policyDescription = wp != null ? wp.getDescription() : null;
         int durationDays = wp != null ? wp.getDurationDays() : 365;
-        boolean active = isActive(w, now);
-        String statusStr = resolveStatus(w, now);
+        boolean active = !serialReturnedAndTerminated && isActive(w, now);
+        String statusStr = serialReturnedAndTerminated ? "VOIDED" : resolveStatus(w, now);
         long remainingDays = active ? Duration.between(now, w.getEndDate()).toDays() : 0L;
 
         return new CustomerWarrantyLookupResponse.PolicyItem(
@@ -585,7 +600,10 @@ public class CustomerWarrantyService {
             String originalSerialNumber,
             CustomerWarrantyLookupResponse.PolicyItem primaryPolicy,
             List<WarrantyRequest> reqList,
-            Instant now
+            Instant now,
+            boolean serialReturnedAndTerminated,
+            String displaySerialNumber,
+            String currentActiveSerialNumber
     ) {
         List<CustomerWarrantyLookupResponse.TimelineItem> timeline = new ArrayList<>();
         String saleDesc = "Kích hoạt bảo hành chính hãng theo chính sách \"" + primaryPolicy.policyName()
@@ -674,7 +692,22 @@ public class CustomerWarrantyService {
             }
         }
 
-        if (!primary.isStatus()) {
+        if (serialReturnedAndTerminated && primary.isStatus()) {
+            String inheritedSuffix = (currentActiveSerialNumber != null
+                    && !currentActiveSerialNumber.isBlank()
+                    && !currentActiveSerialNumber.equalsIgnoreCase(displaySerialNumber))
+                    ? " Hiệu lực bảo hành đang được kế thừa trên serial " + currentActiveSerialNumber + "."
+                    : "";
+            timeline.add(new CustomerWarrantyLookupResponse.TimelineItem(
+                    "evt-returned-ncc-" + primary.getId(),
+                    primary.getLastModifiedDate() != null ? primary.getLastModifiedDate() : now,
+                    "Chấm dứt bảo hành trên serial đã hoàn trả NCC",
+                    "Serial " + displaySerialNumber + " đã hoàn trả nhà cung cấp và kết thúc vòng đời." + inheritedSuffix,
+                    "Hệ thống bảo hành",
+                    "VOIDED",
+                    "gray"
+            ));
+        } else if (!primary.isStatus()) {
             timeline.add(new CustomerWarrantyLookupResponse.TimelineItem(
                     "evt-voided-" + primary.getId(),
                     primary.getLastModifiedDate() != null ? primary.getLastModifiedDate() : now,
@@ -728,13 +761,13 @@ public class CustomerWarrantyService {
         return result;
     }
 
-    private String resolveLatestReplacementSerial(
+    private ProductSerial resolveLatestReplacementProductSerial(
             List<WarrantyRequest> deviceRequests,
             Map<Long, List<WarrantyPart>> partsByRequestId,
             Map<Long, List<WarrantyPartSerial>> partSerialsByPartId,
             Map<Long, ProductSerial> serialMap,
             Long productId,
-            String fallbackSerial
+            ProductSerial fallbackSerial
     ) {
         if (deviceRequests == null || deviceRequests.isEmpty()) {
             return fallbackSerial;
@@ -753,7 +786,7 @@ public class CustomerWarrantyService {
                     for (WarrantyPartSerial link : partSerialsByPartId.getOrDefault(part.getId(), List.of())) {
                         ProductSerial ps = serialMap.get(link.getProductSerialId());
                         if (ps != null && ps.getSerialNumber() != null && !ps.getSerialNumber().isBlank()) {
-                            return ps.getSerialNumber();
+                            return ps;
                         }
                     }
                 }
